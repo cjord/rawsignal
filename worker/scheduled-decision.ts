@@ -1,6 +1,6 @@
 import { ingestionRunId, runIdDate } from "../db/run-id.ts";
 
-export type ScheduledAction = "live" | "details" | "graded" | "metrics" | "heatmap" | "history" | "idle";
+export type ScheduledAction = "live" | "details" | "graded" | "metrics" | "heatmap" | "idle";
 
 export type ScheduledInput = {
   probeUpdatedAt: string | null;
@@ -16,8 +16,6 @@ export type ScheduledInput = {
   metricsPublishedRunId: string | null;
   heatmapStorageReady: boolean;
   heatmapSnapshotRunId: string | null;
-  historyCheckpointRunId: string | null;
-  historyPublishedRunId: string | null;
 };
 
 // What the tick should run, with the values that job needs. The plan carries them so
@@ -28,8 +26,7 @@ export type ScheduledPlan =
   | { action: "details"; sourceUpdatedAt: string }
   | { action: "graded" }
   | { action: "metrics"; asOfDate: string }
-  | { action: "heatmap" }
-  | { action: "history"; sourceUpdatedAt: string; all: boolean };
+  | { action: "heatmap" };
 
 // The data day the published live run represents: live runs are keyed by the TCGCSV
 // publish date (`live-daily:<date>`) and finish after midnight UTC, so everything that
@@ -39,7 +36,6 @@ export type ScheduledPlan =
 // neither job ran in production after the 2026-08-28 backfill.)
 export const liveRunDate = (livePublishedRunId: string | null) => livePublishedRunId ? runIdDate(livePublishedRunId) : null;
 export const metricsRunIdFor = (liveDate: string) => ingestionRunId("metrics-rollup", liveDate);
-export const historyRunIdFor = (liveDate: string) => ingestionRunId("history-daily", liveDate);
 // Details runs are keyed by the deploy snapshot's date (`product-details:<date>`, the runner's
 // own rule), so the gate asks whether THAT run is complete — never whether a run dated the
 // wall-clock day is. (Until 2026-09-04 it compared against today's date: after a same-day
@@ -62,11 +58,7 @@ export const detailsRunIdFor = (deploySnapshotUpdatedAt: string) => ingestionRun
 //   spends its own credit budget and stops on the API's rate headers.
 // - Metrics rollup: once per published live run, keyed to that run's date — no fresh
 //   observations means nothing to roll up.
-// - History: the cron CONTINUES any checkpointed, uncompleted run first (operator
-//   backfills keep the `history-backfill:` key). After the live run's rollup landed, it
-//   also STARTS a tier-scheduled refresh (todo M4, `history-daily:<liveDate>`) over the due
-//   slice of the live catalog (todo M5) — a completed run of either kind dated that live
-//   day satisfies it.
+// - Daily prices come from the live feed. Never start or resume a direct history fetch.
 // - eBay listings: the catalog-wide rotation is intentionally not scheduled. Listing grids
 //   refresh on demand through a shared D1 quota; an operator may still exercise the batch job
 //   in staging, but production credentials alone must not start a five-day stale-data sweep.
@@ -82,27 +74,7 @@ export function decideScheduledAction(input: ScheduledInput): ScheduledAction {
   if (liveDate != null && !metricsForLiveCompleted) return "metrics";
   if (input.heatmapStorageReady && input.livePublishedRunId &&
       input.heatmapSnapshotRunId !== input.livePublishedRunId) return "heatmap";
-  if (input.historyCheckpointRunId && input.historyCheckpointRunId !== input.historyPublishedRunId) return "history";
-  // Daily tiered refresh (M4): starts only after the live run's rollup landed; any completed
-  // history run dated that live day — tiered or a full operator backfill — counts.
-  const historyDoneForLive = liveDate != null && (input.historyPublishedRunId?.endsWith(`:${liveDate}`) ?? false);
-  if (liveDate != null && metricsForLiveCompleted && !historyDoneForLive) return "history";
   return "idle";
-}
-
-// A history tick continues any checkpointed run under ITS OWN key and target-list mode —
-// an operator backfill (`history-backfill:` prefix) rebuilds the full list, the cron's own
-// daily run (`history-daily:`) the tier-due list — otherwise it starts the live day's tiered refresh.
-function historyPlan(input: ScheduledInput): { sourceUpdatedAt: string; all: boolean } {
-  const checkpoint = input.historyCheckpointRunId;
-  const continuing = checkpoint != null && checkpoint !== input.historyPublishedRunId;
-  if (!continuing) {
-    // decideScheduledAction only starts a fresh run with a published live run behind it.
-    const liveDate = liveRunDate(input.livePublishedRunId);
-    if (liveDate == null) throw new Error("Scheduled history action without a published live run");
-    return { sourceUpdatedAt: liveDate, all: false };
-  }
-  return { sourceUpdatedAt: runIdDate(checkpoint), all: !checkpoint.startsWith("history-daily:") };
 }
 
 export function planScheduledAction(input: ScheduledInput): ScheduledPlan {
@@ -120,8 +92,6 @@ export function planScheduledAction(input: ScheduledInput): ScheduledPlan {
       if (liveDate == null) throw new Error("Scheduled metrics action without a published live run");
       return { action, asOfDate: liveDate };
     }
-    case "history":
-      return { action, ...historyPlan(input) };
     default:
       return { action };
   }

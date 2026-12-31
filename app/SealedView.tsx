@@ -40,6 +40,7 @@ import {
   usePriceHistoryBatch,
   usePriceHistoryPrefetch,
 } from "./data/usePriceHistoryBatch";
+import { previousSignalNotice } from "../core/signal-publication";
 import { usePersistedSignals } from "./data/usePersistedSignals";
 import {
   SIGNAL_FALLBACK_LIMIT,
@@ -569,7 +570,8 @@ export default function SealedView({
               : `${strictness[0].toUpperCase() + strictness.slice(1)} signals ranked by proximity, volatility, and data confidence.`
           }
           summary={
-            <ActiveFilterSummary
+            <>
+<ActiveFilterSummary
               items={summaryFilters}
               matches={filtered.length}
               label="Active sealed filters"
@@ -580,6 +582,8 @@ export default function SealedView({
               }
               onRemove={() => setPage(1)}
             />
+              {signalView !== "leaderboard" && persistedSignals.legacy && <p className="games-note">{previousSignalNotice}</p>}
+              </>
           }
           aside={
             <div className="sealed-aside">

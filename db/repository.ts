@@ -227,10 +227,6 @@ export async function readRefreshCursor(db:D1DatabaseLike,key:string){
     from refresh_state r left join ingestion_runs i on i.id=r.ingestion_run_id where r.key=?`).bind(key).first<{cursor:string|null;ingestionRunId:string|null;statsJson:string|null}>();
 }
 
-export async function readMarketLiquidity(db:D1DatabaseLike,productId:number,variant:string,condition:string){
-  return db.prepare("select sales_7 as sales7, sales_30 as sales30 from market_metrics where product_id=? and variant=? and condition=?")
-    .bind(productId,variant,condition).first<{sales7:number|null;sales30:number|null}>();
-}
 
 export async function publishedIngestion(db:D1DatabaseLike,refreshKey="daily-market"){
   return db.prepare(`select r.ingestion_run_id as runId,r.last_success_at as lastSuccessAt,i.records_written as recordsWritten,

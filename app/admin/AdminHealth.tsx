@@ -11,7 +11,7 @@ function Quality({data}:{data:AdminQuality}){
  const present=data.groups.reduce((sum,row)=>sum+row.total,0);
  return <><p className="account-notice">Published-Run Coverage: {present.toLocaleString()} rows currently present{data.expectedRows!=null?` / ${data.expectedRows.toLocaleString()} recorded writes`: ''}. An in-flight live walk can restamp rows before the published pointer advances; these figures describe only the rows still present for that run.</p><p className="games-note">Published catalog: {data.runId??'Unavailable'}. No image requests, source calls, price corrections or history scans. History means at least one stored product series—not all printing/condition variants. Missing artwork means a missing URL, not a live URL check.</p><div className="admin-table-scroll"><table className="admin-table"><thead><tr><th>Game / Kind</th><th>Products</th><th>Missing Price</th><th>Missing Artwork URL</th><th>No Stored History</th></tr></thead><tbody>{data.groups.map(row=><tr key={`${row.game}:${row.kind}`}><th>{row.game} · {row.kind}</th><td>{row.total}</td><td>{row.missingPrice}</td><td>{row.missingArtwork}</td><td>{row.missingHistory}</td></tr>)}</tbody></table></div><h3>Set Coverage · Largest 50</h3><div className="admin-table-scroll"><table className="admin-table"><thead><tr><th>Game / Set</th><th>Products</th><th>Priced</th><th>Stored History</th></tr></thead><tbody>{data.sets.map(row=><tr key={`${row.game}:${row.set}`}><th>{row.game} · {row.set}</th><td>{row.total}</td><td>{row.priced}</td><td>{row.history}</td></tr>)}</tbody></table></div><h3>Possible Duplicate Identities · Up to 25</h3><p className="games-note">Same kind/game/name/set/printing/rarity/number is a review hint, not a confirmed duplicate. Nothing is merged automatically.</p><ul>{data.candidates.map((row,index)=><li key={index}>{row.name} · {row.set} · {row.printing} · {row.count} records</li>)}</ul>{!data.candidates.length&&<p>No candidates found.</p>}</>;
 }
-const streamNames:Record<string,string>={'daily-market':'Market prices','history-signals':'Price history','metrics-rollup':'Market metrics','graded-rotation':'Graded prices','product-details':'Product details'};
+const streamNames:Record<string,string>={'daily-market':'TCGCSV prices & history','history-signals':'Legacy backfill','metrics-rollup':'Market metrics','graded-rotation':'Graded prices','product-details':'Product details'};
 const numberText=(n:number|null)=>n==null?'Unavailable':n.toLocaleString();
 function streamStatus(data:AdminJobs,row:AdminJobs['streams'][number]){
  const hours=row.completedAt?Math.floor((Date.parse(data.asOf)-Date.parse(row.completedAt))/3600000):NaN;
@@ -20,16 +20,14 @@ function streamStatus(data:AdminJobs,row:AdminJobs['streams'][number]){
  return {age,overdue,name:streamNames[row.source]??row.source};
 }
 
-function Recovery({data}:{data:AdminJobs}){
- const {checkpoint,recovery}=data.history;
+function PriceHistoryStatus({data}:{data:AdminJobs}){
+ const daily=data.streams.find(s=>s.source==='daily-market');
+ const legacy=data.streams.find(s=>s.source==='history-signals');
  return <div className="health-block">
-  <h3>History Recovery</h3>
-  {recovery===null?<p>No recorded cooldown.</p>:recovery==='unavailable'?<p>Recovery details unavailable.</p>:
-   <div className="admin-summary">
-    <div className="detail-metric"><span>Consecutive failures</span><b>{recovery.failures} · {recovery.reason}</b><small>{time(recovery.failedAt)}</small></div>
-    <div className="detail-metric"><span>Retry eligible</span><b>{Date.parse(recovery.nextAt)>Date.parse(data.asOf)?'Cooling down':'Eligible now'}</b><small>{time(recovery.nextAt)}</small></div>
-   </div>}
-  <p>{checkpoint?'Saved progress · '+checkpoint.processed+' / '+checkpoint.total+' targets · '+checkpoint.runId:'No unfinished history checkpoint.'}</p>
+  <h3>Price History &amp; Signals</h3>
+  <p>Daily TCGCSV prices build the charts. Scheduled TCGplayer backfills are off. Current sales volume is unavailable.</p>
+  <p>{daily?.priceOnlySignals?'Hot Buys and Hot Sells use price history without sales counts.':'Earlier signals may reflect outdated sales counts until the next full market refresh.'}</p>
+  <p>Last successful direct backfill · {time(legacy?.completedAt??null)}</p>
  </div>;
 }
 
@@ -44,9 +42,8 @@ function Budgets({data}:{data:AdminJobs}){
 }
 
 function HealthSummary({data}:{data:AdminJobs}){
- const streams=data.streams.map(row=>({...streamStatus(data,row),row}));
+ const streams=data.streams.filter(row=>row.source!=='history-signals').map(row=>({...streamStatus(data,row),row}));
  const alerts=streams.filter(s=>s.overdue||s.age==='Unavailable').map(s=>s.name+' · '+s.age);
- if(data.history.recovery)alerts.push('History recovery needs review');
  for(const b of data.budgets){
   if(b.limit!=null&&b.used!=null&&b.used>=b.limit)alerts.push(b.name+' · Limit reached');
  }
@@ -62,7 +59,7 @@ function HealthSummary({data}:{data:AdminJobs}){
    </div>)}</div>
    <p>Publication age tracks completed jobs. This summary doesn’t test site uptime or external services.</p>
   </div>
-  <Recovery data={data}/><Budgets data={data}/>
+  <PriceHistoryStatus data={data}/><Budgets data={data}/>
   <nav className="account-social" aria-label="Health details"><a className="game-control" href="/admin/jobs">Review Jobs</a><a className="game-control" href="/admin/data">Published Data</a><a className="game-control" href="/admin/quality">Catalog Quality</a></nav>
  </div>;
 }
@@ -73,13 +70,13 @@ function Jobs({data}:{data:AdminJobs}){
    <p>{data.automatic?'Scheduled ingestion · Daily streams are flagged after 36 hours.':'Manual ingestion · Older staging snapshots are expected.'} Checked {time(data.asOf)}</p>
    <div className="admin-table-scroll"><table className="admin-table">
     <thead><tr><th scope="col">Stream</th><th scope="col">Age</th><th scope="col">Last Published</th><th scope="col">Source Updated</th></tr></thead>
-    <tbody>{data.streams.map(row=>{
+    <tbody>{data.streams.filter(row=>row.source!=='history-signals').map(row=>{
      const {name,age,overdue}=streamStatus(data,row);
      return <tr key={row.source}><th scope="row">{name}</th><td>{age}{overdue&&<strong className="health-warning">Check stream</strong>}</td><td>{time(row.completedAt)}</td><td>{time(row.sourceUpdatedAt)}</td></tr>;
     })}</tbody>
    </table></div>
   </div>
-  <Recovery data={data}/><Budgets data={data}/>
+  <PriceHistoryStatus data={data}/><Budgets data={data}/>
   <div className="health-block"><h3>Recent Runs</h3>
    <p>Latest 20 records. Counts on unfinished runs reflect saved checkpoints.</p>
    <div className="admin-table-scroll"><table className="admin-table">

@@ -60,6 +60,7 @@ import {
   usePriceHistoryBatch,
   usePriceHistoryPrefetch,
 } from "./data/usePriceHistoryBatch";
+import { previousSignalNotice } from "../core/signal-publication";
 import { usePersistedSignals } from "./data/usePersistedSignals";
 import {
   SIGNAL_FALLBACK_LIMIT,
@@ -809,7 +810,8 @@ export default function Home() {
               kicker={game === "all" ? "Cross-market ranking" : `${formatGameName(game)} market ranking`}
               title={`${rarityLabel} ${signalView === "leaderboard" ? (selectedRarities.length > 1 && !allRarities ? "Leaderboards" : "Leaderboard") : signalView === "buy" ? "Hot Buys" : "Hot Sells"}`}
               summary={
-                <ActiveFilterSummary
+                <>
+<ActiveFilterSummary
                   items={filterSummary}
                   matches={total}
                   label="Active leaderboard filters"
@@ -820,6 +822,8 @@ export default function Home() {
                   }
                   onRemove={() => setPage(1)}
                 />
+              {signalView !== "leaderboard" && persistedSignals.legacy && <p className="games-note">{previousSignalNotice}</p>}
+              </>
               }
               aside={
                 <span className="section-aside">

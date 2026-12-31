@@ -87,6 +87,23 @@ function expectedSignals(points, currentPrice, model) {
   return out.sort((a, b) => a.side.localeCompare(b.side) || a.strictness.localeCompare(b.strictness));
 }
 
+test("stored sales survive daily updates but cannot block or boost price signals",async()=>{
+ const {database,db}=await seeded();
+ const points=fixtures.breakout,current=points.at(-1).price;
+ const refresh=()=>persistDerivedHistory(db,PRODUCT,"Holofoil","Near Mint",current,points,"exact",OBSERVED);
+ await refresh();
+ const signals=signalRows(database),shadow=shadowRows(database);
+ assert.ok(signals.length>0);
+ for(const count of [0,100]){
+  database.prepare("update market_metrics set sales_7=?,sales_30=? where product_id=?").run(count,count,PRODUCT);
+  await refresh();
+  assert.deepEqual(signalRows(database),signals);
+  assert.deepEqual(shadowRows(database),shadow);
+  assert.equal(metricsRow(database).sales30,count);
+ }
+ database.close();
+});
+
 test("the derived pass writes metrics, champion signals, and shadow rows in one batch", async () => {
   const { database, db } = await seeded();
   const points = fixtures.breakout, current = points.at(-1).price;
