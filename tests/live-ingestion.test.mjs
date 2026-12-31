@@ -139,6 +139,7 @@ test("live ingestion walks groups with a record cursor and publishes once comple
   const presale=await db.prepare("select p.kind, p.product_type as productType, cp.market_cents as marketCents from catalog_products p join current_prices cp on cp.product_id=p.product_id where p.product_id=205").bind().first();
   assert.deepEqual({...presale},{kind:"sealed",productType:"Elite Trainer Boxes",marketCents:13900});
   const published=await publishedIngestion(db,"daily-market");
+  assert.equal(JSON.parse(published.statsJson).priceOnlySignals,true);
   assert.equal(published?.runId,"live-daily:2026-08-28");
   assert.equal(published?.sourceUpdatedAt,"2026-08-28T20:00:00Z");
   // The promo duplicate kept the higher market price from the reprint group.
@@ -233,4 +234,13 @@ test("the truncation guard judges the day by the rows the run stamped, so a rese
   assert.equal((await publishedIngestion(db,"daily-market"))?.runId,"live-daily:2026-08-28");
   const run=await db.prepare("select status, records_written written from ingestion_runs where id='live-daily:2026-08-28'").bind().first();
   assert.deepEqual({...run},{status:"succeeded",written:11});
+});
+
+test("resuming an untagged walk cannot certify a full price-only recalculation",async()=>{
+  const db=new LocalD1(await migratedDatabase()), options={sourceUpdatedAt:"2026-08-28T20:00:00Z",minimumRecords:5,now:new Date("2026-08-28T20:00:00Z")};
+  await runLiveDailyIngestionBatch(db,deps,{...options,batchSize:2});
+  db.database.exec("UPDATE ingestion_runs SET stats_json=json_remove(stats_json,'$.priceOnlySignals')");
+  await runLiveDailyIngestionBatch(db,deps,{...options,batchSize:100});
+  assert.equal(JSON.parse((await publishedIngestion(db,"daily-market")).statsJson).priceOnlySignals,false);
+  db.database.close();
 });

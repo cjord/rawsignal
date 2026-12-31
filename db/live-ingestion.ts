@@ -33,7 +33,7 @@ type WorkEntry =
   | { type: "tcgcsv-sealed"; categoryId: number; game: "onepiece" | "pokemon"; group: TcgcsvGroup }
   | { type: "bundled"; market: "riftbound" | "onepiece" }
   | { type: "supplemental-singles" };
-type LiveStats = { recordsWritten?: number; duplicateDecisions?: number; rejected?: Record<string, number>;gameStockEnabled?:boolean;gameStockProcessed?:number };
+type LiveStats = { priceOnlySignals?: boolean; recordsWritten?: number; duplicateDecisions?: number; rejected?: Record<string, number>;gameStockEnabled?:boolean;gameStockProcessed?:number };
 
 const categories = [{ id: 3, game: "pokemon" as const }, { id: 89, game: "riftbound" as const }];
 // Japanese Pokémon (TCGCSV category 85, audit Phase E): only the promo groups for now —
@@ -179,10 +179,11 @@ export async function runLiveDailyIngestionBatch(db: D1DatabaseLike, deps: LiveS
   const resumed = resume.resumed;
   let { group: groupIndex, offset: recordOffset } = parseCursor(resume.cursor);
   const prior = parseStatsJson<LiveStats>(resume.statsJson);
+  const priceOnlySignals = !resumed || prior.priceOnlySignals === true;
   const gameStock=gameStockSession(db,{enabled:options.includeGameStock===true,resumed,previous:prior,observedAt,runId});
   let recordsWritten = prior.recordsWritten ?? 0, duplicateDecisions = prior.duplicateDecisions ?? 0;
   const rejected: Record<string, number> = { ...(prior.rejected ?? {}) };
-  if (!resumed) await startIngestion(db, runId, "tcgcsv-live", observedAt, { sourceUpdatedAt: options.sourceUpdatedAt, stats: { rejected: {},...gameStock.progress() } });
+  if (!resumed) await startIngestion(db, runId, "tcgcsv-live", observedAt, { sourceUpdatedAt: options.sourceUpdatedAt, stats: { priceOnlySignals, rejected: {},...gameStock.progress() } });
   let msrpPromise: Promise<Map<number, unknown>> | null = null;
   const msrp = () => msrpPromise ??= deps.fetchMsrp();
   let curatedRiftboundPromise: Promise<Map<number, SealedProduct>> | null = null;
@@ -217,7 +218,7 @@ export async function runLiveDailyIngestionBatch(db: D1DatabaseLike, deps: LiveS
       remaining -= slice.length;
     }
     const done = groupIndex >= workList.length;
-    const stats = { totalEntries: workList.length, recordsWritten, duplicateDecisions, rejected,...gameStock.progress() };
+    const stats = { priceOnlySignals, totalEntries: workList.length, recordsWritten, duplicateDecisions, rejected,...gameStock.progress() };
     if (done) {
       // The truncation guard judges the day by what the database holds for this run, not by
       // the checkpointed counter (R4, 2026-09-05): overlapping ticks clobbered that counter to

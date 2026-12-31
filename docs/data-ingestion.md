@@ -2,7 +2,7 @@
 
 ## Current operating model
 
-The production Worker `raw-signal` owns the `DB` binding to the production D1 database and runs a `*/1 * * * *` guard cron (`worker/scheduled-ingestion.ts`, policy in `worker/scheduled-decision.ts`). Every tick first claims the single-flight `cron-lease` row in `refresh_state` for 170 seconds (`db/tick-lease.ts`) or exits idle, then advances at most one checkpointed batch of the first due job in policy order: live catalog walk → product details → graded rotation → metrics rollup → heatmap snapshot → history backfill. Staging carries no schedule; its jobs run only through the operator adapter. Do not expose an unauthenticated ingestion route as a scheduling substitute.
+The production Worker `raw-signal` owns the `DB` binding to the production D1 database and runs a `*/1 * * * *` guard cron (`worker/scheduled-ingestion.ts`, policy in `worker/scheduled-decision.ts`). Every tick first claims the single-flight `cron-lease` row in `refresh_state` for 170 seconds (`db/tick-lease.ts`) or exits idle, then advances at most one checkpointed batch of the first due job in policy order: live catalog walk → product details → graded rotation → metrics rollup → heatmap snapshot. Staging carries no schedule; its jobs run only through the operator adapter. Do not expose an unauthenticated ingestion route as a scheduling substitute.
 
 `sync-tcgcsv.mjs` and `sync-sealed.mjs` separate four concerns:
 
@@ -45,7 +45,7 @@ manifest records the scoped source population, not a worldwide foreign-card cens
 - records one dated observation for every available market price;
 - recalculates 7-, 30-, and 90-day metrics and extrema;
 - classifies and stores the market-regime label (`market_metrics.regime`) from the same points, plus the demand-trend counts (`sales_30_prior` alongside `sales_7`/`sales_30`) when the fetch carried sale buckets;
-- replaces all Conservative, Balanced, and Aggressive Buy/Sell signals, deleting signals that no longer qualify (evaluated with the liquidity floor and demand trend via `SignalContext`);
+- replaces all Conservative, Balanced, and Aggressive Buy/Sell signals, deleting signals that no longer qualify (volume and demand inputs are unavailable for live signals);
 - evaluates the v2 challenger at balanced strictness into `shadow_signals` (todo P1b) — never served; the daily metrics rollup (keyed to the live run's publish date, `metrics-rollup:<date>`, and run by the guard cron once that live run is published — R1, 2026-09-03) snapshots its top-100 boards into `shadow_signal_history` for the champion/challenger scoreboard;
 - writes the per-tier set aggregates (`set_rarity_stats`, see "Per-tier set aggregates" below) from the group files the walk already fetched;
 - records coverage, observation date, counts, rejection totals, duplicate decisions, and source freshness;
@@ -107,9 +107,9 @@ See [Signal eligibility](signal-eligibility.md) for the qualification and exclus
 
 ## Cloudflare activation (completed 2026-08-28)
 
-The move to a directly managed Worker is done (see [Cloudflare cutover](cloudflare-cutover.md)): the production D1 database is bound as `DB`; the scheduled adapter walks TCGCSV live and calls `runDailyMarketIngestion` in checkpointed batches; the guard cron runs every minute rather than daily, taking the first due job in policy order; `runHistoryBackfillBatch` continues on idle ticks until it reports `done`; catalog counts, nullable values, representative histories, rejection totals, and signal counts were verified against the bundled feeds; `history-signals` is present; and failed runs are recorded without advancing the last-success pointer.
+The move to a directly managed Worker is done (see [Cloudflare cutover](cloudflare-cutover.md)): the production D1 database is bound as `DB`; the scheduled adapter walks TCGCSV live and calls `runDailyMarketIngestion` in checkpointed batches; the guard cron runs every minute rather than daily, taking the first due job in policy order; idle ticks make no direct TCGplayer requests; catalog counts, nullable values, representative histories, rejection totals, and signal counts were verified against the bundled feeds; `history-signals` is present; and failed runs are recorded without advancing the last-success pointer.
 
-Daily TCGCSV observations are sufficient for ongoing history after backfill. Detailed TCGplayer history remains a background bootstrap/refresh source, never a visitor cache-miss source or a daily full-catalog fan-out.
+Daily TCGCSV observations are sufficient for ongoing history after backfill. Direct TCGplayer backfill is manual only. See [sales volume and history policy](sales-volume-policy.md) for the incident, signal transition and future provider requirements.
 
 ## Daily Sets heatmap snapshot (production live 2026-10-14)
 

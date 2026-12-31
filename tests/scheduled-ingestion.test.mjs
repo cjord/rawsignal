@@ -22,7 +22,7 @@ function fakeDb({ published = {}, checkpoint = null, leaseHeld = false, heatmapR
           throw new Error(`unexpected write: ${sql}`);
         },
         async first() {
-          if (sql === "select cursor from refresh_state where key=?" && key === "history-recovery") return null;
+          if (String(key).startsWith("history-")) throw new Error("Cron must skip history state reads");
           if (sql.includes("refresh_state r join ingestion_runs")) return published[key] ?? null;
           if (sql.includes("refresh_state r left join")) return checkpoint;
           throw new Error(`unexpected query: ${sql}`);
@@ -148,7 +148,7 @@ test("without a graded key the rotation is skipped, not attempted", async () => 
   assert.equal(calls.some(([name]) => name === "graded"), false);
 });
 
-test("a live run published for yesterday's TCGCSV date gets yesterday's rollup, then yesterday's tiered history (R1)", async () => {
+test("a live run published for yesterday's TCGCSV date gets yesterday's rollup, then stops (R1)", async () => {
   const yesterday = { "daily-market": published("live-daily:2026-08-27", "2026-08-27T20:05:00Z") };
   // The probe sees today's publish is not ingested yet, but the live job is not due until the
   // probe differs — here it equals the published snapshot, so the tick moves to the rollup.
@@ -156,51 +156,51 @@ test("a live run published for yesterday's TCGCSV date gets yesterday's rollup, 
   assert.deepEqual(await runScheduledIngestionTick(metrics.env, metrics.deps), { action: "metrics", detail: "3 series, 900 rows, S&P 250d" });
   assert.deepEqual(metrics.calls, [["metrics", "daily", "2026-08-27"]]);
   const history = harness({ published: { ...yesterday, ...detailsDone, ...gradedDone, "metrics-rollup": published("metrics-rollup:2026-08-27") }, probe: async () => "2026-08-27T20:05:00Z" });
-  assert.equal((await runScheduledIngestionTick(history.env, history.deps)).action, "history");
-  assert.deepEqual(history.calls, [["history", 60, "2026-08-27", { all: false }]]);
+  assert.equal((await runScheduledIngestionTick(history.env, history.deps)).action, "idle");
+  assert.deepEqual(history.calls, []);
 });
 
-test("the daily history refresh starts tiered under the live run's date once live and metrics landed", async () => {
+test("daily jobs stop without fetching direct history after live and metrics", async () => {
   const { env, deps, calls } = harness({ published: { ...liveDone, ...detailsDone, ...gradedDone, ...metricsDone } });
   const result = await runScheduledIngestionTick(env, deps);
-  assert.deepEqual(result, { action: "history", detail: "60/600" });
-  assert.deepEqual(calls, [["history", 60, "2026-08-28", { all: false }]]);
+  assert.deepEqual(result, { action: "idle", detail: "No ingestion work due" });
+  assert.deepEqual(calls, []);
 });
 
-test("a published live run computes a missing heatmap once before history, but pre-migration ticks skip it", async () => {
+test("a published live run computes a missing heatmap once, but pre-migration ticks skip it", async () => {
   const due = harness({ published: { ...liveDone, ...detailsDone, ...gradedDone, ...metricsDone }, heatmapRunId: null });
   assert.deepEqual(await runScheduledIngestionTick(due.env, due.deps), { action: "heatmap", detail: "193 sets through 2026-08-28" });
   assert.deepEqual(due.calls, [["heatmap"]]);
   const noTable = harness({ published: { ...liveDone, ...detailsDone, ...gradedDone, ...metricsDone }, heatmapReady: false });
-  assert.equal((await runScheduledIngestionTick(noTable.env, noTable.deps)).action, "history");
+  assert.equal((await runScheduledIngestionTick(noTable.env, noTable.deps)).action, "idle");
 });
 
-test("an uncompleted operator backfill resumes under its own date with the full target list", async () => {
+test("a manual backfill checkpoint cannot trigger automatic requests", async () => {
   const { env, deps, calls } = harness({
     published: { ...liveDone, ...detailsDone, ...gradedDone, ...metricsDone },
     checkpoint: { cursor: "1200", ingestionRunId: "history-backfill:2026-08-27", statsJson: null },
   });
   const result = await runScheduledIngestionTick(env, deps);
-  assert.equal(result.action, "history");
-  assert.deepEqual(calls, [["history", 60, "2026-08-27", { all: true }]]);
+  assert.equal(result.action, "idle");
+  assert.deepEqual(calls, []);
 });
 
-test("an uncompleted daily run resumes tiered under its own date, even across midnight", async () => {
+test("an abandoned daily history checkpoint stays dormant across midnight", async () => {
   const { env, deps, calls } = harness({
     published: { ...liveDone, ...detailsDone, ...gradedDone, ...metricsDone },
     checkpoint: { cursor: "300", ingestionRunId: "history-daily:2026-08-27", statsJson: null },
   });
   await runScheduledIngestionTick(env, deps);
-  assert.deepEqual(calls, [["history", 60, "2026-08-27", { all: false }]]);
+  assert.deepEqual(calls, []);
 });
 
-test("a checkpoint whose run already published is not a resume; the day's tiered refresh starts instead", async () => {
+test("a published checkpoint does not trigger a new history refresh", async () => {
   const { env, deps, calls } = harness({
     published: { ...liveDone, ...detailsDone, ...gradedDone, ...metricsDone, "history-signals": published("history-backfill:2026-08-27") },
     checkpoint: { cursor: "600", ingestionRunId: "history-backfill:2026-08-27", statsJson: null },
   });
   await runScheduledIngestionTick(env, deps);
-  assert.deepEqual(calls, [["history", 60, "2026-08-28", { all: false }]]);
+  assert.deepEqual(calls, []);
 });
 
 test("a completed history run dated today leaves the tick idle", async () => {

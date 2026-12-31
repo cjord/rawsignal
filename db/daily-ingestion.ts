@@ -4,7 +4,7 @@ import { SALES_SUMMARIES_ENABLED } from "../core/domain/sales-summary.ts";
 import { createHistorySnapshot } from "../core/domain/history-snapshot.ts";
 import { classifyRegime } from "../core/domain/regime.ts";
 import type { Card, CatalogDetailEnrichment, PriceHistory, PricePoint, SealedProduct, SignalStrictness } from "../core/domain/types.ts";
-import { marketSignal, type SignalContext, type SignalLiquidity } from "../core/signal-utils.ts";
+import { marketSignal, type SignalContext } from "../core/signal-utils.ts";
 import { clampBatchSize, markIngestionFailed, parseStatsJson, resumeCheckpoint } from "./ingestion-batch.ts";
 import {
   cardStatements,
@@ -16,7 +16,6 @@ import {
   marketMetricsStatement,
   marketSignalStatement,
   readCohortStats,
-  readMarketLiquidity,
   sealedProductStatements,
   shadowSignalStatement,
   startIngestion,
@@ -72,25 +71,28 @@ async function storedHistory(db: D1DatabaseLike, productId: number, variant: str
   return rows.map(row => ({ date: row.observedDate, price: row.marketCents / 100 }));
 }
 
+function archivedSales(sales: PriceHistory["sales"]) {
+  if (!sales?.buckets) return undefined;
+  const month = salesWindow(sales.buckets, 30);
+  return {
+    sales7: salesWindow(sales.buckets, 7).quantity,
+    sales30: month.quantity,
+    sales30Prior: demandTrend(sales.buckets)?.prior ?? null,
+    realizedLow30: month.low ?? null,
+    realizedHigh30: month.high ?? null,
+  };
+}
+
 export async function persistDerivedHistory(db: D1DatabaseLike, productId: number, variant: string, condition: string, currentPrice: number | null, points: PricePoint[], coverage: PriceHistory["coverage"], updatedAt: string, sales?: PriceHistory["sales"]) {
   const history = createHistorySnapshot(points, variant, condition, coverage);
   const asOfDate = history.asOfDate ?? updatedAt.slice(0, 10);
-  // Liquidity for the signal gate (user decision 2026-08-28): counts come from this
-  // fetch's completed-sale buckets when the caller has them (history jobs); a sales-less
-  // daily pass gates against the last counts a history run stored.
-  const liquidity: SignalLiquidity | null = sales?.buckets
-    ? { sales7: salesWindow(sales.buckets, 7).quantity, sales30: salesWindow(sales.buckets, 30).quantity }
-    : ((await readMarketLiquidity(db, productId, variant, condition)) ?? null);
-  // Regime + demand trend (todo P3): demand comes from this fetch's buckets when present
-  // (absence stays neutral); the regime label is recomputed from points on every pass.
+  // Preserve historical counts for research. Never feed them back into signal decisions.
   // Cohort stats (todo P4) come from the previous rollup — one day of trailing lag by
   // design; a missing row (fresh database, pre-0011) stays neutral.
-  const demand = sales?.buckets ? demandTrend(sales.buckets) : null;
   const cohort = (await readCohortStats(db, productId).catch(() => null)) ?? null;
-  const reading = classifyRegime(points, currentPrice, demand, cohort?.breadth);
-  const realized = sales?.buckets ? salesWindow(sales.buckets, 30) : null;
-  const context: SignalContext = { liquidity, demand, regime: reading, cohort };
-  const metricsWrite = marketMetricsStatement(db, productId, variant, condition, asOfDate, history, updatedAt, sales?.buckets ? { sales7: liquidity?.sales7 ?? null, sales30: liquidity?.sales30 ?? null, sales30Prior: demand?.prior ?? null, realizedLow30: realized?.low ?? null, realizedHigh30: realized?.high ?? null } : undefined, reading?.regime ?? null);
+  const reading = classifyRegime(points, currentPrice, null, cohort?.breadth);
+  const context: SignalContext = { liquidity: null, demand: null, regime: reading, cohort };
+  const metricsWrite = marketMetricsStatement(db, productId, variant, condition, asOfDate, history, updatedAt, archivedSales(sales), reading?.regime ?? null);
   const champion = signalStatements(db, productId, points, currentPrice, asOfDate, history.coverage, context);
   const shadow = shadowSignalStatements(db, productId, points, currentPrice, asOfDate, updatedAt, context);
   // One batch per product (review 2026-09-03): the metrics row, the six signal rows, and

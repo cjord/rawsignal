@@ -1,10 +1,9 @@
-import { publishedIngestion, readRefreshCursor } from "../db/repository.ts";
-import { scheduledHistory } from "./history-recovery.ts";
+import { publishedIngestion } from "../db/repository.ts";
 import { claimTickLease, releaseTickLease } from "../db/tick-lease.ts";
 import { ingestionRunId } from "../db/run-id.ts";
 import { readSetHeatmapSnapshotStatus } from "../db/set-heatmap.ts";
 import { planScheduledAction, type ScheduledAction, type ScheduledPlan } from "./scheduled-decision.ts";
-import { probeTcgcsvUpdatedAt, runDetailsJob, runGradedJob, runHeatmapJob, runHistoryJob, runLiveJob, runMetricsJob, type StagingJobEnv } from "./staging-jobs.ts";
+import { probeTcgcsvUpdatedAt, runDetailsJob, runGradedJob, runHeatmapJob, runLiveJob, runMetricsJob, type StagingJobEnv } from "./staging-jobs.ts";
 
 // The assets binding routes by pathname; the host of this synthetic request is irrelevant.
 const assetsBase = "https://raw-signal.internal/";
@@ -13,7 +12,6 @@ const assetsBase = "https://raw-signal.internal/";
 const LIVE_BATCH_SIZE = 80;
 const DETAILS_BATCH_SIZE = 4;
 const GRADED_CREDIT_BUDGET = 90;
-const HISTORY_BATCH_SIZE = 60;
 
 // Everything the tick touches outside D1, injectable so the dispatch can be tested
 // without a network or a clock. Production uses the defaults.
@@ -26,14 +24,13 @@ export type ScheduledTickDeps = {
     graded: typeof runGradedJob;
     metrics: typeof runMetricsJob;
     heatmap: typeof runHeatmapJob;
-    history: typeof runHistoryJob;
   };
 };
 
 const defaultDeps: ScheduledTickDeps = {
   now: () => new Date(),
   probe: () => probeTcgcsvUpdatedAt(),
-  jobs: { live: runLiveJob, details: runDetailsJob, graded: runGradedJob, metrics: runMetricsJob, heatmap: runHeatmapJob, history: runHistoryJob },
+  jobs: { live: runLiveJob, details: runDetailsJob, graded: runGradedJob, metrics: runMetricsJob, heatmap: runHeatmapJob },
 };
 
 export type ScheduledTickResult = { action: ScheduledAction; detail: string };
@@ -53,14 +50,12 @@ export async function runScheduledIngestionTick(env: StagingJobEnv, deps: Schedu
 async function runLeasedTick(env: StagingJobEnv, deps: ScheduledTickDeps, now: Date): Promise<ScheduledTickResult> {
   const deploySnapshotUpdatedAt = env.CF_VERSION_METADATA?.timestamp ?? now.toISOString();
   const today = now.toISOString().slice(0, 10);
-  const [live, details, graded, metrics, heatmap, historyCheckpoint, historyPublished] = await Promise.all([
+  const [live, details, graded, metrics, heatmap] = await Promise.all([
     publishedIngestion(env.DB, "daily-market"),
     publishedIngestion(env.DB, "product-details"),
     publishedIngestion(env.DB, "graded-rotation"),
     publishedIngestion(env.DB, "metrics-rollup"),
     readSetHeatmapSnapshotStatus(env.DB),
-    readRefreshCursor(env.DB, "history-backfill"),
-    publishedIngestion(env.DB, "history-signals"),
   ]);
   const liveTodayRunId = ingestionRunId("live-daily", today);
   // Probe only while today's live run is incomplete; a failed probe retries next tick.
@@ -83,13 +78,11 @@ async function runLeasedTick(env: StagingJobEnv, deps: ScheduledTickDeps, now: D
     metricsPublishedRunId: metrics?.runId ?? null,
     heatmapStorageReady: heatmap.available,
     heatmapSnapshotRunId: heatmap.sourceRunId,
-    historyCheckpointRunId: historyCheckpoint?.ingestionRunId ?? null,
-    historyPublishedRunId: historyPublished?.runId ?? null,
   });
-  return dispatch(env, plan, deps.jobs, deps.now);
+  return dispatch(env, plan, deps.jobs);
 }
 
-async function dispatch(env: StagingJobEnv, plan: ScheduledPlan, jobs: ScheduledTickDeps["jobs"], now: () => Date): Promise<ScheduledTickResult> {
+async function dispatch(env: StagingJobEnv, plan: ScheduledPlan, jobs: ScheduledTickDeps["jobs"]): Promise<ScheduledTickResult> {
   const { action } = plan;
   const syntheticRequest = new Request(assetsBase);
   const progress = (result: { cursor: number; total: number; done: boolean }) => `${result.cursor}/${result.total}${result.done ? " done" : ""}`;
@@ -113,11 +106,6 @@ async function dispatch(env: StagingJobEnv, plan: ScheduledPlan, jobs: Scheduled
     case "heatmap": {
       const result = await jobs.heatmap(env);
       return { action, detail: `${result.sets} sets through ${result.sourceDate}` };
-    }
-    case "history": {
-      const result = await scheduledHistory(env.DB, now, () =>
-        jobs.history(env, syntheticRequest, HISTORY_BATCH_SIZE, plan.sourceUpdatedAt, { all: plan.all }));
-      return result ? { action, detail: progress(result) } : { action: "idle", detail: "History cooldown" };
     }
   }
 }
