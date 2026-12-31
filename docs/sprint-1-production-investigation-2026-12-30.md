@@ -106,6 +106,21 @@ time for local exhaustion and suppress ineffective retries. Monitor abandoned
 requests, distinct product lookups and budget consumption. Address the favicon
 separately. Investigate isolated product and set page 500s with exception logs.
 
+### Listing refresh contract
+
+Opening a card or sealed detail page can read a saved snapshot and its history
+via GET. A missing or expired result requires a click to POST a refresh. The
+server checks the origin and refresh header, then rechecks freshness, the
+product lease and the shared 4,000-call daily limit. Those browser checks
+prevent accidental requests but cannot establish human intent. Keep monitoring
+quota consumption separately from GET traffic.
+
+Keep expired asks visible with their fetch time if a refresh fails. A local
+quota rejection blocks another attempt until midnight UTC. A provider 429
+uses a one-minute pause. Staging without eBay credentials supports saved reads
+only. Verify the click path with simulated listings and throttling before
+release, then compare staging usage counters across passive reads.
+
 ## Database work
 
 | Query family | Estimated rows read | Share of 14.94B |

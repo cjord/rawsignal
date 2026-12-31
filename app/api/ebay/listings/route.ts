@@ -2,7 +2,7 @@ import {env} from "cloudflare:workers";
 import {NextResponse} from "next/server";
 import {createEbayListingsDeps,type EbayListingsDeps} from "../../../../core/clients/ebay-listings.ts";
 import {EBAY_EPN_CAMPAIGN_ID} from "../../../../core/domain/marketplace-links.ts";
-import {readEbayListingHistory,resolveEbayListing} from "../../../../db/ebay-ingestion.ts";
+import {readEbayListing,readEbayListingHistory,resolveEbayListing} from "../../../../db/ebay-ingestion.ts";
 import type {D1DatabaseLike} from "../../../../db/repository.ts";
 
 const headers={"Cache-Control":"private, no-store"};
@@ -16,6 +16,20 @@ const historyFor=async(db:D1DatabaseLike,productId:number)=>{
 let listingDeps:EbayListingsDeps|null=null;
 
 export async function GET(request:Request){
+ const id = new URL(request.url).searchParams.get("productId") ?? "";
+ if (!/^\d{1,9}$/.test(id) || !Number(id)) return json({error:"Invalid product id"},400);
+ const bindings=env as unknown as {DB?:D1DatabaseLike;EBAY_CLIENT_ID?:string;EBAY_CLIENT_SECRET?:string};
+ if(!bindings.DB)return json({error:"Listing cache unavailable"},503);
+ try {
+  const snapshot=await readEbayListing(bindings.DB,Number(id));
+  const history=snapshot?await historyFor(bindings.DB,Number(id)):{points:[]};
+  return json({snapshot,history,canRefresh:Boolean(bindings.EBAY_CLIENT_ID&&bindings.EBAY_CLIENT_SECRET)});
+ } catch { return json({error:"Listing cache unavailable"},503); }
+}
+
+export async function POST(request:Request){
+ if(request.headers.get("Origin")!==new URL(request.url).origin || request.headers.get("X-Listing-Refresh")!=="1")
+   return json({error:"Invalid refresh request"},403);
  const productId=new URL(request.url).searchParams.get("productId")??"";
  if(!/^\d{1,9}$/.test(productId)||Number(productId)<1)return json({error:"Invalid product id"},400);
  const bindings=env as unknown as {DB?:D1DatabaseLike;EBAY_CLIENT_ID?:string;EBAY_CLIENT_SECRET?:string;EBAY_EPN_CAMPAIGN_ID?:string};
@@ -27,7 +41,11 @@ export async function GET(request:Request){
   if(result.status==="fresh"||result.status==="refreshed")return json({...result,history:await historyFor(bindings.DB,Number(productId))});
   if(result.status==="not-found")return json({error:"Product not found"},404);
   if(result.status==="busy")return json(result,202,{"Retry-After":"1"});
-  if(result.status==="quota")return json(result,429,{"Retry-After":"3600"});
+  if(result.status==="quota"){
+   const now=Date.now(), reset=new Date(now);
+   reset.setUTCHours(24,0,0,0);
+   return json(result,429,{"Retry-After":String(Math.ceil((reset.getTime()-now)/1000))});
+  }
   if(result.status==="upstream-error"){
    const status=result.upstreamStatus===401||result.upstreamStatus===403?503:result.upstreamStatus===429?429:502;
    return json(result,status,result.upstreamStatus===429?{"Retry-After":"60"}:{});
