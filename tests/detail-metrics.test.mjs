@@ -57,7 +57,10 @@ test("set row metrics are keyed by product id and cover both kinds",async()=>{
 });
 
 test("chase cards and related sealed carry their metrics; rows without a metrics row carry none",async()=>{
-  const repository=createD1CatalogRepository(await seededDb());
+  const db=await seededDb();
+  const scoped=await readSetRowMetrics(db,"pokemon","Fixture Set",2);
+  assert.deepEqual([...scoped.keys()],[10],"only related sealed and target metrics are eligible");
+  const repository=createD1CatalogRepository(db);
   const box=await repository.getDetail("sealed",9,"pokemon");
   assert.deepEqual(box.chaseCards.map(item=>[item.productId,item.metrics?withoutVersion(item.metrics):null]),[[1,expected],[2,null]]);
   assert.deepEqual(box.relatedSealed.map(item=>[item.productId,item.metrics?withoutVersion(item.metrics):null]),[[10,expected]]);

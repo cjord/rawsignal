@@ -7,7 +7,7 @@ import {formatPercent,formatUsd} from "../core/domain/formatters.ts";
 import {completeIngestion,publishedIngestion,readProductSnapshot,startIngestion,upsertCard,upsertHistory,upsertSealedProduct} from "../db/repository.ts";
 import {createD1CatalogRepository} from "../db/catalog-repository.ts";
 import {runDailyMarketIngestion,runDailyMarketIngestionBatch} from "../db/daily-ingestion.ts";
-import {runHistoryBackfillBatch} from "../db/history-backfill.ts";
+import {readHistoryBounds,runHistoryBackfillBatch} from "../db/history-backfill.ts";
 
 class LocalStatement{
   constructor(statement){this.statement=statement;this.values=[]}
@@ -149,5 +149,10 @@ test("history backfill writes only frontier deltas on repeat runs (M1)",async()=
   assert.deepEqual({done:second.done,pointsWritten:second.pointsWritten},{done:true,pointsWritten:8});
   const stored=database.prepare("select count(*) as n from price_observations where product_id=?").get(card.productId);
   assert.equal(stored.n,32);
+  const key=[card.productId,card.printing,"Near Mint"];
+  const bounds=await readHistoryBounds(db,[key,[card.productId,"Other","Near Mint"],[card.productId,card.printing,"Played"]]);
+  assert.equal(bounds.size,1);
+  assert.deepEqual(bounds.get(JSON.stringify(key)),{minDate:"2026-07-26",maxDate:"2026-08-26"});
+  assert.equal((await readHistoryBounds(null,[])).size,0);
   database.close();
 });

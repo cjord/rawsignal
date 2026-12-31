@@ -145,3 +145,23 @@ coverage and model output. Compare equivalent traffic and publication periods,
 including successful history days. Capture rows per call and per publication,
 cold and warm latency, write overhead and stale-result risk. Avoid adding indexes
 or broad caches without measured query plans and parity tests.
+
+### Staging read comparison
+
+Read-only D1 tests used the same staging data for both queries. Six groups of
+60 product IDs starting above 0, 200000, 400000, 550000, 620000 and 670000
+returned identical earliest and latest dates by product, variant and condition.
+Two ordered lookups per series through the existing composite key reduced
+reported rows from 47,145 to 1,080. Fetching first also skips the bounds
+lookup on failed batches and empty series. The revision window stays unchanged.
+
+For products 497606, 610516, 476451 and 138132, moving the opposite-kind
+filter into the set query returned the same ordered candidates. D1 read
+388 → 79, 352 → 130, 304 → 217 and 331 → 307 rows respectively. Restricting
+metrics on the first two single pages to the target and sealed peers reduced
+reads from 509 → 154 and 463 → 258. Sealed pages still need both kinds.
+Game-wide ranking and similarity inputs stay intact.
+
+Forcing catalog-first peer joins yielded identical averages and identical
+read counts (6,044 and 5,305). Keep the current planner choice. These are
+per-query samples. Production savings depend on traffic and cache misses.

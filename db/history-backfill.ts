@@ -50,6 +50,23 @@ export type HistoryBackfillTarget = {
 export type HistoryBackfillFetcher = (target: HistoryBackfillTarget) => Promise<PriceHistory>;
 type BackfillStats = { historiesWithData?: number; exactCoverage?: number; skippedMissingCatalog?: number; pointsWritten?: number };
 
+// A single JSON bind stays below D1's parameter limit even for a full batch.
+// Each endpoint seeks the (product, variant, condition, date) primary key.
+export async function readHistoryBounds(db: D1DatabaseLike, series: [number,string,string][]) {
+  const bounds = new Map<string,{minDate:string;maxDate:string}>();
+  if (!series.length) return bounds;
+  const rows = await db.prepare(`SELECT json_extract(t.value,'$[0]') AS productId, json_extract(t.value,'$[1]') AS variant, json_extract(t.value,'$[2]') AS condition,
+    (SELECT o.observed_date FROM price_observations o WHERE o.product_id=json_extract(t.value,'$[0]') AND o.variant=json_extract(t.value,'$[1]') AND o.condition=json_extract(t.value,'$[2]') ORDER BY o.observed_date LIMIT 1) AS minDate,
+    (SELECT o.observed_date FROM price_observations o WHERE o.product_id=json_extract(t.value,'$[0]') AND o.variant=json_extract(t.value,'$[1]') AND o.condition=json_extract(t.value,'$[2]') ORDER BY o.observed_date DESC LIMIT 1) AS maxDate
+    FROM json_each(?) t`).bind(JSON.stringify(series))
+    .all<{productId:number;variant:string;condition:string;minDate:string|null;maxDate:string|null}>();
+  if (rows.results?.length !== series.length) throw new Error("Incomplete history bounds");
+  for (const {productId,variant,condition,minDate,maxDate} of rows.results) {
+    if (minDate && maxDate) bounds.set(JSON.stringify([productId,variant,condition]), {minDate,maxDate});
+  }
+  return bounds;
+}
+
 export async function runHistoryBackfillBatch(db: D1DatabaseLike, targets: HistoryBackfillTarget[], fetchHistory: HistoryBackfillFetcher, options: { batchSize?: number; sourceUpdatedAt: string; now?: Date; runIdPrefix?: string } ) {
   const batchSize = clampBatchSize(options.batchSize, 25, 100);
   // Full operator backfills keep the historical "history-backfill" key; the cron's
@@ -71,21 +88,20 @@ export async function runHistoryBackfillBatch(db: D1DatabaseLike, targets: Histo
     const known = new Set(knownRows.map(row => row.productId));
     const present = batch.filter(target => known.has(target.productId));
     skippedMissingCatalog += batch.length - present.length;
-    // Stored min/max per variant/condition = the frontier the delta filter writes around.
-    const frontierIds = [...new Set(present.map(target => target.productId))];
-    const frontierRows = frontierIds.length ? (await db.prepare(`select product_id as productId, variant, condition,
-      min(observed_date) as minDate, max(observed_date) as maxDate
-      from price_observations where product_id in (${frontierIds.map(() => "?").join(",")})
-      group by product_id, variant, condition`).bind(...frontierIds).all<{ productId: number; variant: string; condition: string; minDate: string; maxDate: string }>()).results ?? [] : [];
-    const frontier = new Map(frontierRows.map(row => [`${row.productId}|${row.variant}|${row.condition}`, row]));
+    // Only inspect series actually returned. A failed upstream batch needs no bounds.
+    const fetched = (await fetchHistoryBatch(present, fetchHistory)).map(({target,history}) => ({
+      target, history,
+      variant: target.sealed ? "Sealed" : history.variant ?? target.printing,
+      condition: target.sealed ? "Unopened" : history.condition ?? "Near Mint",
+    }));
+    const series = fetched.filter(item => item.history.points.length)
+      .map(({target,variant,condition}):[number,string,string] => [target.productId,variant,condition]);
+    const frontier = await readHistoryBounds(db, series);
     const revisionFloor = new Date(now.getTime() - HISTORY_REVISION_WINDOW_DAYS * 86400000).toISOString().slice(0, 10);
-    const fetched = await fetchHistoryBatch(present, fetchHistory);
     written += present.length - fetched.length;
-    for (const { target, history } of fetched) {
-      // Sealed series always land under the one canonical key (todo R3), whatever the fetch reported.
-      const variant = target.sealed ? "Sealed" : history.variant ?? target.printing, condition = target.sealed ? "Unopened" : history.condition ?? "Near Mint";
+    for (const { target, history, variant, condition } of fetched) {
       if (history.points.length) {
-        const bounds = frontier.get(`${target.productId}|${variant}|${condition}`);
+        const bounds = frontier.get(JSON.stringify([target.productId,variant,condition]));
         const newPoints = bounds ? history.points.filter(point => point.date > bounds.maxDate || point.date < bounds.minDate || point.date >= revisionFloor) : history.points;
         if (newPoints.length) await upsertHistory(db, target.productId, variant, condition, newPoints, startedAt);
         pointsWritten += newPoints.length;
