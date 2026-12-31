@@ -1,5 +1,5 @@
 import type { PriceHistory } from "../core/domain/types.ts";
-import { mapWithConcurrency } from "../core/market-utils.ts";
+import { HistoryFailure } from "../core/clients/tcgplayer-history.ts";
 import { persistStoredHistory } from "./daily-ingestion.ts";
 import { clampBatchSize, markIngestionFailed, parseStatsJson, resumeCheckpoint } from "./ingestion-batch.ts";
 import { checkpointIngestion, completeIngestion, startIngestion, upsertHistory, type D1DatabaseLike } from "./repository.ts";
@@ -8,6 +8,28 @@ import { ingestionRunId } from "./run-id.ts";
 // Workers allow six simultaneous outbound connections; history fetches are independent, so
 // run them concurrently and keep the D1 writes sequential in target order.
 const FETCH_CONCURRENCY = 6;
+
+export async function fetchHistoryBatch(targets: HistoryBackfillTarget[], fetchHistory: HistoryBackfillFetcher) {
+  const results: {target: HistoryBackfillTarget; history: PriceHistory}[] = [];
+  let next = 0;
+  const failures: unknown[] = [];
+  let missing: HistoryFailure | undefined;
+  async function consume() {
+    while (!failures.length && next < targets.length) {
+      const index = next++, target = targets[index];
+      try { results[index] = {target, history: await fetchHistory(target)}; }
+      catch (error) {
+        if (error instanceof HistoryFailure && [404, 410].includes(error.status)) missing = error;
+        else failures.push(error);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(FETCH_CONCURRENCY, targets.length) }, consume));
+  if (failures.length) throw failures.reduce((best, error) =>
+    error instanceof HistoryFailure && (!(best instanceof HistoryFailure) || error.retryAt > best.retryAt) ? error : best);
+  if (missing && !results.length && targets.length > 1) throw missing;
+  return results.filter(Boolean);
+}
 
 // Delta-only writes (todo M1): D1 bills every upserted row even when the value is
 // unchanged, and each daily fetch re-covers a series we already hold — re-upserting
@@ -57,7 +79,8 @@ export async function runHistoryBackfillBatch(db: D1DatabaseLike, targets: Histo
       group by product_id, variant, condition`).bind(...frontierIds).all<{ productId: number; variant: string; condition: string; minDate: string; maxDate: string }>()).results ?? [] : [];
     const frontier = new Map(frontierRows.map(row => [`${row.productId}|${row.variant}|${row.condition}`, row]));
     const revisionFloor = new Date(now.getTime() - HISTORY_REVISION_WINDOW_DAYS * 86400000).toISOString().slice(0, 10);
-    const fetched = await mapWithConcurrency(present, FETCH_CONCURRENCY, async target => ({ target, history: await fetchHistory(target) }));
+    const fetched = await fetchHistoryBatch(present, fetchHistory);
+    written += present.length - fetched.length;
     for (const { target, history } of fetched) {
       // Sealed series always land under the one canonical key (todo R3), whatever the fetch reported.
       const variant = target.sealed ? "Sealed" : history.variant ?? target.printing, condition = target.sealed ? "Unopened" : history.condition ?? "Near Mint";

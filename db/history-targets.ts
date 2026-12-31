@@ -84,11 +84,11 @@ export async function readHistoryTargetRows(db: D1DatabaseLike): Promise<History
 // The tiered run recomputes its target list every tick (the durable cursor slices it), and
 // the list depends only on the day's tier inputs: an isolate keeps the rows it read for the
 // same run and database, so a warm tick reads nothing. A failed read is not kept.
-const targetRowsMemo = new WeakMap<D1DatabaseLike, { key: string; rows: Promise<HistoryTargetRow[]> }>();
-export function readHistoryTargetRowsFor(db: D1DatabaseLike, runKey: string): Promise<HistoryTargetRow[]> {
+const targetRowsMemo = new WeakMap<D1DatabaseLike, { key: string; rows: HistoryTargetRow[] }>();
+export async function readHistoryTargetRowsFor(db: D1DatabaseLike, runKey: string): Promise<HistoryTargetRow[]> {
   const hit = targetRowsMemo.get(db);
   if (hit && hit.key === runKey) return hit.rows;
-  const rows = readHistoryTargetRows(db).catch(error => { targetRowsMemo.delete(db); throw error; });
+  const rows = await readHistoryTargetRows(db);
   targetRowsMemo.set(db, { key: runKey, rows });
   return rows;
 }

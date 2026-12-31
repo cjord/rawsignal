@@ -22,6 +22,7 @@ function fakeDb({ published = {}, checkpoint = null, leaseHeld = false, heatmapR
           throw new Error(`unexpected write: ${sql}`);
         },
         async first() {
+          if (sql === "select cursor from refresh_state where key=?" && key === "history-recovery") return null;
           if (sql.includes("refresh_state r join ingestion_runs")) return published[key] ?? null;
           if (sql.includes("refresh_state r left join")) return checkpoint;
           throw new Error(`unexpected query: ${sql}`);
