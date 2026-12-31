@@ -152,6 +152,29 @@ test("on-demand lookup preserves headroom and never serves an expired snapshot",
   assert.deepEqual(result,{status:"quota",snapshot:null});assert.deepEqual(fetch.fetched,[]);
 });
 
+test("only the exhausted default ledger suppresses interactive refreshes for that UTC day",async()=>{
+  const {knownEbayReset}=await import("../db/ebay-ingestion.ts");
+  const db=await seededDb(),now=new Date("2026-08-28T23:59:59Z");
+  await db.prepare("insert into ebay_api_usage (usage_date,calls,on_demand_calls,background_calls,updated_at) values ('2026-08-28',4000,4000,0,'2026-08-28T11:00:00Z')").run();
+  assert.equal(knownEbayReset(db,now),null);
+  assert.equal((await resolveEbayListing(db,1,deps(ok),{now})).status,"quota");
+  const next=Date.parse("2026-08-29T00:00:00Z");
+  assert.equal(knownEbayReset(db,now),next);
+  assert.equal(knownEbayReset(await seededDb(),now),null);
+  assert.equal(knownEbayReset(db,new Date(next)),null);
+});
+
+test("confirmed exhaustion avoids repeat lease work and resets at UTC midnight",async()=>{
+  const db=await seededDb(),fetch=deps(ok);
+  const options={now:new Date("2026-08-28T23:59:59Z"),dailyLimit:5,onDemandBudget:4};
+  await db.prepare("insert into ebay_api_usage (usage_date,calls,on_demand_calls,background_calls,updated_at) values ('2026-08-28',4,4,0,'2026-08-28T11:00:00Z')").run();
+  assert.equal((await resolveEbayListing(db,1,fetch,options)).status,"quota");
+  const leaseId=()=>assert.fail("a repeated rejection should skip the lease");
+  assert.equal((await resolveEbayListing(db,1,fetch,{...options,leaseId})).status,"quota");
+  assert.equal((await resolveEbayListing(db,1,fetch,{...options,now:new Date("2026-08-29T00:00:00Z")})).status,"refreshed");
+  assert.deepEqual(fetch.fetched,[1]);
+});
+
 test("an active per-product lease coalesces concurrent on-demand misses",async()=>{
   const db=await seededDb(),now=new Date("2026-08-28T12:00:00Z");
   await db.prepare("insert into ebay_fetch_leases (product_id,holder,expires_at) values (1,'other','2026-08-28T12:00:30.000Z')").run();

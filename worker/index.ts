@@ -49,9 +49,18 @@ interface ExecutionContext {
 // dangerouslyAllowSVG: true in next.config.js and uncomment below:
 // const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
 
+const legacyIcon = (path:string, method:string) =>
+  path === "/favicon.ico" && (method === "GET" || method === "HEAD");
+
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    // Older clients still request /favicon.ico even with an explicit SVG icon.
+    if (legacyIcon(url.pathname, request.method)) {
+      return new Response(null, {status: 301, headers: {
+        Location: "/favicon.svg", "Cache-Control": "public, max-age=86400",
+      }});
+    }
     if(articleApiPath(url.pathname))return handlePublicArticles(request,env as AccountEnv);
     if(url.pathname==='/articles/sitemap.xml')return handleArticleSitemap(env as AccountEnv);
     if(url.pathname==='/articles'||url.pathname.startsWith('/articles/')){

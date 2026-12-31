@@ -2,7 +2,7 @@ import {env} from "cloudflare:workers";
 import {NextResponse} from "next/server";
 import {createEbayListingsDeps,type EbayListingsDeps} from "../../../../core/clients/ebay-listings.ts";
 import {EBAY_EPN_CAMPAIGN_ID} from "../../../../core/domain/marketplace-links.ts";
-import {readEbayListing,readEbayListingHistory,resolveEbayListing} from "../../../../db/ebay-ingestion.ts";
+import {knownEbayReset,readEbayListing,readEbayListingHistory,resolveEbayListing} from "../../../../db/ebay-ingestion.ts";
 import type {D1DatabaseLike} from "../../../../db/repository.ts";
 
 const headers={"Cache-Control":"private, no-store"};
@@ -23,7 +23,7 @@ export async function GET(request:Request){
  try {
   const snapshot=await readEbayListing(bindings.DB,Number(id));
   const history=snapshot?await historyFor(bindings.DB,Number(id)):{points:[]};
-  return json({snapshot,history,canRefresh:Boolean(bindings.EBAY_CLIENT_ID&&bindings.EBAY_CLIENT_SECRET)});
+  return json({snapshot,history,quotaReset:knownEbayReset(bindings.DB),canRefresh:Boolean(bindings.EBAY_CLIENT_ID&&bindings.EBAY_CLIENT_SECRET)});
  } catch { return json({error:"Listing cache unavailable"},503); }
 }
 

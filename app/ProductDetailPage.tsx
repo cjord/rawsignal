@@ -237,20 +237,22 @@ type ListingState = {
  retryAt:number;
 };
 
+const dailyLimitMessage="Daily eBay refresh limit reached. Resets at midnight UTC.";
 async function listingRequest(productId:number,refresh:boolean,signal:AbortSignal):Promise<Partial<ListingState>> {
  const response=await fetch(`/api/ebay/listings?productId=${productId}`,{
   method:refresh?"POST":"GET",signal,
   headers:{Accept:"application/json",...(refresh?{"X-Listing-Refresh":"1"}:{})},
  });
- const value=await response.json() as {status?:string;snapshot?:EbayListingSnapshot|null;history?:EbayAskHistory;canRefresh?:boolean};
+ const value=await response.json() as {status?:string;snapshot?:EbayListingSnapshot|null;history?:EbayAskHistory;quotaReset?:number|null;canRefresh?:boolean};
  if(response.status===429||response.status===202){
   const quota=value.status==="quota";
   const seconds=Math.max(1,Number(response.headers.get("Retry-After"))||60);
-  const message=quota?"Daily eBay refresh limit reached. Resets at midnight UTC.":response.status===202?"Another refresh is in progress.":"eBay is limiting requests. Please wait a minute.";
+  const message=quota?dailyLimitMessage:response.status===202?"Another refresh is in progress.":"eBay is limiting requests. Please wait a minute.";
   return {phase:"error",message,retryAt:Date.now()+seconds*1000};
  }
  if(!response.ok || (refresh&&!value.snapshot))throw new Error("Listing request failed");
- return {phase:"ready",snapshot:value.snapshot??null,history:value.history??{points:[]},message:"",canRefresh:value.canRefresh!==false,retryAt:0};
+ const retryAt=value.quotaReset??0;
+ return {phase:"ready",snapshot:value.snapshot??null,history:value.history??{points:[]},message:retryAt?dailyLimitMessage:"",canRefresh:value.canRefresh!==false,retryAt};
 }
 
 function EbayMarketPanel({detail}:{detail:CatalogDetail}){

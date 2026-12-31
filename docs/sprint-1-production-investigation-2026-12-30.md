@@ -115,6 +115,16 @@ product lease and the shared 4,000-call daily limit. Those browser checks
 prevent accidental requests but cannot establish human intent. Keep monitoring
 quota consumption separately from GET traffic.
 
+On a confirmed D1 budget rejection, the same Worker isolate can skip later
+lease writes and advertise the reset on saved reads. This hint is scoped to
+the database, UTC day and limits. A cold isolate still checks the ledger.
+Provider throttles never mark the daily budget exhausted. Listing requests
+bypass shared cache lookup because the responses are always private.
+
+Compare requests by method, 429s and daily reservations over matching traffic
+windows. Track icon 404s separately after adding an explicit SVG link and
+cacheable legacy redirect. No new client blocking or identity tracking.
+
 Keep expired asks visible with their fetch time if a refresh fails. A local
 quota rejection blocks another attempt until midnight UTC. A provider 429
 uses a one-minute pause. Staging without eBay credentials supports saved reads
