@@ -11,8 +11,33 @@ function Quality({data}:{data:AdminQuality}){
  const present=data.groups.reduce((sum,row)=>sum+row.total,0);
  return <><p className="account-notice">Published-Run Coverage: {present.toLocaleString()} rows currently present{data.expectedRows!=null?` / ${data.expectedRows.toLocaleString()} recorded writes`: ''}. An in-flight live walk can restamp rows before the published pointer advances; these figures describe only the rows still present for that run.</p><p className="games-note">Published catalog: {data.runId??'Unavailable'}. No image requests, source calls, price corrections or history scans. History means at least one stored product series—not all printing/condition variants. Missing artwork means a missing URL, not a live URL check.</p><div className="admin-table-scroll"><table className="admin-table"><thead><tr><th>Game / Kind</th><th>Products</th><th>Missing Price</th><th>Missing Artwork URL</th><th>No Stored History</th></tr></thead><tbody>{data.groups.map(row=><tr key={`${row.game}:${row.kind}`}><th>{row.game} · {row.kind}</th><td>{row.total}</td><td>{row.missingPrice}</td><td>{row.missingArtwork}</td><td>{row.missingHistory}</td></tr>)}</tbody></table></div><h3>Set Coverage · Largest 50</h3><div className="admin-table-scroll"><table className="admin-table"><thead><tr><th>Game / Set</th><th>Products</th><th>Priced</th><th>Stored History</th></tr></thead><tbody>{data.sets.map(row=><tr key={`${row.game}:${row.set}`}><th>{row.game} · {row.set}</th><td>{row.total}</td><td>{row.priced}</td><td>{row.history}</td></tr>)}</tbody></table></div><h3>Possible Duplicate Identities · Up to 25</h3><p className="games-note">Same kind/game/name/set/printing/rarity/number is a review hint, not a confirmed duplicate. Nothing is merged automatically.</p><ul>{data.candidates.map((row,index)=><li key={index}>{row.name} · {row.set} · {row.printing} · {row.count} records</li>)}</ul>{!data.candidates.length&&<p>No candidates found.</p>}</>;
 }
+function IngestionHealth({data}:{data:AdminJobs}){
+ const {checkpoint,recovery}=data.history;
+ const asOf=Date.parse(data.asOf);
+ return <>
+  <h2>Ingestion Health</h2>
+  <p className="games-note">{data.automatic?'Scheduled ingestion · Check daily streams after 36 hours without publication.':'Manual ingestion · Older staging snapshots are expected.'} Checked {time(data.asOf)}</p>
+  <div className="admin-table-scroll"><table className="admin-table">
+   <thead><tr><th scope="col">Stream</th><th scope="col">Last Published</th><th scope="col">Age</th><th scope="col">Source Updated</th></tr></thead>
+   <tbody>{data.streams.map(row=>{
+    const hours=row.completedAt?Math.floor((asOf-Date.parse(row.completedAt))/3600000):NaN;
+    const overdue=data.automatic&&hours>=36&&row.source!=='product-details';
+    return <tr key={row.source}><th scope="row">{row.source}</th><td>{time(row.completedAt)}</td>
+     <td>{hours>=0?(hours<1?'Under 1h':hours+'h'):'Unavailable'}{overdue&&<strong> · Check stream</strong>}</td><td>{time(row.sourceUpdatedAt)}</td></tr>;
+   })}</tbody>
+  </table></div>
+  <h3>History Recovery</h3>
+  {recovery===null?<p>No recorded cooldown.</p>:recovery==='unavailable'?<p>Recovery details unavailable.</p>:
+   <div className="admin-summary">
+    <div className="detail-metric"><span>Consecutive failures</span><b>{recovery.failures}</b><small>{recovery.reason} · {time(recovery.failedAt)}</small></div>
+    <div className="detail-metric"><span>Retry eligible</span><b>{Date.parse(recovery.nextAt)>asOf?'Cooling down':'Eligible now'}</b><small>{time(recovery.nextAt)}</small></div>
+   </div>}
+  <p className="games-note">{checkpoint?'Saved progress · '+checkpoint.processed+' / '+checkpoint.total+' targets · '+checkpoint.runId:'No unfinished history checkpoint.'}</p>
+  <h3>Daily Budgets</h3>
+ </>;
+}
 function Jobs({data}:{data:AdminJobs}){
- return <><p className="games-note">Latest 20 attempts, including incomplete/failed runs. This page never runs jobs, requests external quotas, or shows raw error messages. A running row is not a published catalog.</p><div className="admin-summary">{data.budgets.map(row=><div className="detail-metric" key={row.name}><span>{row.name}</span><b>{row.used??'Unavailable'}{row.limit!==null?` / ${row.limit.toLocaleString()}`:''}</b><small>{row.date} · {row.description}</small></div>)}</div><div className="admin-table-scroll"><table className="admin-table"><thead><tr><th>Source / Run</th><th>Status</th><th>Started</th><th>Written / Rejected</th><th>Diagnostic</th></tr></thead><tbody>{data.runs.map(row=><tr key={row.runId}><th>{row.source}<small>{row.runId}</small></th><td>{row.status}</td><td>{time(row.startedAt)}</td><td>{row.recordsWritten} / {row.rejected}</td><td>{row.hasError?'Error Recorded (operator review)': 'No Recorded Error'}</td></tr>)}</tbody></table></div><h3>Account Migration Readiness</h3><ul>{data.migrations.map(row=><li key={row.name}>{row.name}: {row.applied===null?'Ledger Unavailable':row.applied?'Applied':'Pending'}</li>)}</ul></>;
+ return <><IngestionHealth data={data}/><p className="games-note">Latest 20 run records, including incomplete/failed runs. This page never runs jobs, requests external quotas, or shows raw error messages. A running row is not a published catalog.</p><div className="admin-summary">{data.budgets.map(row=><div className="detail-metric" key={row.name}><span>{row.name}</span><b>{row.used??'Unavailable'}{row.limit!==null?` / ${row.limit.toLocaleString()}`:''}</b><small>{row.date} · {row.description}</small></div>)}</div><div className="admin-table-scroll"><table className="admin-table"><thead><tr><th>Source / Run</th><th>Status</th><th>Started</th><th>Written / Rejected</th><th>Diagnostic</th></tr></thead><tbody>{data.runs.map(row=><tr key={row.runId}><th>{row.source}<small>{row.runId}</small></th><td>{row.status}</td><td>{time(row.startedAt)}</td><td>{row.recordsWritten} / {row.rejected}</td><td>{row.hasError?'Error Recorded (operator review)': 'No Recorded Error'}</td></tr>)}</tbody></table></div><h3>Account Migration Readiness</h3><ul>{data.migrations.map(row=><li key={row.name}>{row.name}: {row.applied===null?'Ledger Unavailable':row.applied?'Applied':'Pending'}</li>)}</ul></>;
 }
 export default function AdminHealth({tab}:{tab:HealthTab}){
  const [data,setData]=useState<AdminAccountHealth|AdminQuality|AdminJobs|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0),[lookup,setLookup]=useState<{accountId:string;purpose:string}|null>(null),[accountId,setAccountId]=useState(''),[purpose,setPurpose]=useState('');

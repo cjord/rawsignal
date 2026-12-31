@@ -31,7 +31,7 @@ export async function handleAdminManagement(request:Request,env:AccountEnv,user:
  const configured=Number(env.AUTH_EMAIL_DAILY_LIMIT??100);
  const emailDailyLimit=Number.isSafeInteger(configured)&&configured>0?configured:100;
  if(tab==='quality')return json(await adminCatalogQuality(db));
- if(tab==='jobs')return json(await adminJobs(db,emailDailyLimit,identityDatabase(env)));
+ if(tab==='jobs')return json(await adminJobs(db,emailDailyLimit,identityDatabase(env),env.ENVIRONMENT==='production'));
  return json({...await adminAccountSummary(db,identityDatabase(env)),identityScope:sharedIdentity(env)?'Shared accounts and sessions; saves and audits belong to this environment.':'This environment',environment:env.ENVIRONMENT??'development',auditEnabled:true,recoveryEnabled:env.AUTH_RECOVERY_ENABLED==='true',emailDailyLimit,asOf:new Date().toISOString()});
 }
 async function accountLookup(request:Request,env:AccountEnv,actorId:string,requestId:string){
