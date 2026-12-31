@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @next/next/no-html-link-for-pages -- detail navigation preserves exact leaderboard URLs */
-import {useEffect,useRef,useState} from "react";
+import {useCallback,useEffect,useRef,useState} from "react";
 import DeferredImage from "./DeferredImage";
 import {useArtTilt} from "./hooks/useArtTilt";
 import FavoriteStar from "./FavoriteStar";
@@ -228,35 +228,85 @@ function EbayListingResults({ebay,market}:{ebay:EbayListingSnapshot;market:numbe
  </div>{samples.length?<><div ref={grid} className="ebay-grid">{pageSamples.map(sample=><EbayListingCard key={sample.itemId} sample={sample} fetchedAt={ebay.fetchedAt}/>)}</div>{pages>1&&<div className="detail-results-pagination ebay-results-pagination"><p aria-live="polite">Showing {start+1}–{Math.min(start+pageSize,samples.length)} of {samples.length} filtered listings</p><NumberedPagination page={page} pages={pages} onChange={changePage} label="eBay listing pages" compact={pageSize===EBAY_MOBILE_PAGE_SIZE}/></div>}</>:<p className="detail-unavailable ebay-filter-empty">No cached listings match this filter.</p>}</div>;
 }
 
+type ListingState = {
+ phase:"idle"|"loading"|"ready"|"error";
+ snapshot:EbayListingSnapshot|null;
+ history:EbayAskHistory;
+ message:string;
+ canRefresh:boolean;
+ retryAt:number;
+};
+
+const dailyLimitMessage="Daily eBay refresh limit reached. Resets at midnight UTC.";
+async function listingRequest(productId:number,refresh:boolean,signal:AbortSignal):Promise<Partial<ListingState>> {
+ const response=await fetch(`/api/ebay/listings?productId=${productId}`,{
+  method:refresh?"POST":"GET",signal,
+  headers:{Accept:"application/json",...(refresh?{"X-Listing-Refresh":"1"}:{})},
+ });
+ const value=await response.json() as {status?:string;snapshot?:EbayListingSnapshot|null;history?:EbayAskHistory;quotaReset?:number|null;canRefresh?:boolean};
+ if(response.status===429||response.status===202){
+  const quota=value.status==="quota";
+  const seconds=Math.max(1,Number(response.headers.get("Retry-After"))||60);
+  const message=quota?dailyLimitMessage:response.status===202?"Another refresh is in progress.":"eBay is limiting requests. Please wait a minute.";
+  return {phase:"error",message,retryAt:Date.now()+seconds*1000};
+ }
+ if(!response.ok || (refresh&&!value.snapshot))throw new Error("Listing request failed");
+ const retryAt=value.quotaReset??0;
+ return {phase:"ready",snapshot:value.snapshot??null,history:value.history??{points:[]},message:retryAt?dailyLimitMessage:"",canRefresh:value.canRefresh!==false,retryAt};
+}
+
 function EbayMarketPanel({detail}:{detail:CatalogDetail}){
- const host=useRef<HTMLElement>(null),[reload,setReload]=useState(0);
- const [state,setState]=useState<{phase:"idle"|"loading"|"ready"|"error";snapshot:EbayListingSnapshot|null;history:EbayAskHistory;message:string}>({phase:"idle",snapshot:null,history:{points:[]},message:""});
- const item={kind:detail.kind,name:detail.name,set:detail.set,number:detail.kind==="single"?detail.number:null,game:detail.game,section:detail.kind==="single"?detail.section:null};
- const searchHref=ebaySearchUrl(item),soldHref=ebaySearchUrl(item,{sold:true});
+ const host=useRef<HTMLElement>(null);
+ const [state,setState]=useState<ListingState>({phase:"idle",snapshot:null,history:{points:[]},message:"",canRefresh:true,retryAt:0});
+ const [now,setNow]=useState(0);
+ const request=useRef<AbortController|null>(null);
+ const load=useCallback(async(refresh:boolean)=>{
+  if(request.current)return;
+  const controller=new AbortController();
+  request.current=controller;
+  setState(previous=>({...previous,phase:"loading",message:""}));
+  try{
+   const update=await listingRequest(detail.productId,refresh,controller.signal);
+   if(!controller.signal.aborted)setState(previous=>({...previous,...update}));
+  }catch{
+   if(!controller.signal.aborted)setState(previous=>({...previous,phase:"error",message:refresh?"Couldn’t refresh eBay listings.":"Couldn’t load saved eBay listings."}));
+  }finally{
+   if(request.current===controller)request.current=null;
+   if(!controller.signal.aborted)setNow(Date.now());
+  }
+ },[detail.productId]);
  useEffect(()=>{
   const node=host.current;if(!node)return;
-  const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined,active=true;
-  const load=async(attempt=0)=>{if(!active)return;setState(previous=>({...previous,phase:"loading",message:""}));try{
-   const response=await fetch(`/api/ebay/listings?productId=${detail.productId}`,{signal:controller.signal,headers:{Accept:"application/json"}});
-   if(response.status===202&&attempt<3){timer=setTimeout(()=>void load(attempt+1),1000);return}
-   if(!response.ok){setState({phase:"error",snapshot:null,history:{points:[]},message:response.status===429?"The daily eBay refresh budget has been reached.":"Live listings are temporarily unavailable."});return}
-   const value=await response.json() as {snapshot?:EbayListingSnapshot;history?:EbayAskHistory};
-   setState(value.snapshot?{phase:"ready",snapshot:value.snapshot,history:value.history??{points:[]},message:""}:{phase:"error",snapshot:null,history:{points:[]},message:"No current listings were returned."});
-  }catch(error){if(!(error instanceof DOMException&&error.name==="AbortError"))setState({phase:"error",snapshot:null,history:{points:[]},message:"Live listings are temporarily unavailable."})}};
-  const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)){observer.disconnect();void load()}},{rootMargin:"320px"});
-  observer.observe(node);return()=>{active=false;controller.abort();observer.disconnect();if(timer)clearTimeout(timer)};
- },[detail.productId,reload]);
+  const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)){observer.disconnect();void load(false)}},{rootMargin:"320px"});
+  observer.observe(node);
+  return()=>{observer.disconnect();request.current?.abort();request.current=null};
+ },[load]);
  const ebay=state.snapshot;
+ const expires=ebay?Date.parse(ebay.expiresAt):0;
+ const blockedUntil=Math.max(Number.isFinite(expires)?expires:0,state.retryAt);
+ useEffect(()=>{
+  if(!now||blockedUntil<=now)return;
+  const timer=setTimeout(()=>setNow(Date.now()),Math.min(2_147_483_647,Math.max(1,blockedUntil-Date.now())));
+  return()=>clearTimeout(timer);
+ },[blockedUntil,now]);
+ const item={kind:detail.kind,name:detail.name,set:detail.set,number:detail.kind==="single"?detail.number:null,game:detail.game,section:detail.kind==="single"?detail.section:null};
+ const searchHref=ebaySearchUrl(item),soldHref=ebaySearchUrl(item,{sold:true});
  const links=<div className="detail-actions ebay-actions"><a className="tcgplayer-button ebay-button" href={searchHref} target="_blank" rel="noopener noreferrer sponsored">Browse eBay ↗</a><a className="tcgplayer-button ebay-button" href={soldHref} target="_blank" rel="noopener noreferrer sponsored">Sold listings ↗</a></div>;
  const fetched=ebay?new Date(ebay.fetchedAt).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZone:"UTC",timeZoneName:"short"}):"";
  return <section ref={host} className="detail-section detail-ebay" aria-busy={state.phase==="loading"||undefined}><header><span>Marketplace</span><h2>eBay Listings</h2></header>
-  {state.phase==="loading"&&<div className="ebay-loading" aria-live="polite"><span className="detail-skeleton"/><span>Loading current eBay listings…</span></div>}
+  {state.phase==="loading"&&<div className="ebay-loading" aria-live="polite"><span className="detail-skeleton"/><span>Loading eBay listings…</span></div>}
+  <div aria-live="polite">
+   {ebay&&<p className="detail-note">{expires>now?"Saved eBay asks":"Expired eBay snapshot"} · fetched {fetched}</p>}
+   {state.message&&(!state.retryAt||state.retryAt>now)&&<p className="detail-unavailable ebay-status">{state.message}</p>}
+   {state.phase!=="idle"&&state.phase!=="loading"&&state.canRefresh&&blockedUntil<=now&&
+    <button type="button" className="tcgplayer-button ebay-button" onClick={()=>void load(true)}>{ebay?"Refresh eBay Listings":"Load eBay Listings"}</button>}
+   {!state.canRefresh&&<p className="detail-unavailable">Live eBay refreshes are unavailable here.</p>}
+  </div>
   {ebay&&<EbaySnapshotMetrics ebay={ebay} market={detail.marketPrice}/>}
   {ebay&&<EbayHistoryMetrics history={state.history}/>}
   {ebay&&<EbayListingResults ebay={ebay} market={detail.marketPrice}/>}
-  {state.phase==="error"&&<p className="detail-unavailable ebay-status" aria-live="polite">{state.message} <button type="button" onClick={()=>setReload(value=>value+1)}>Try again</button></p>}
   {links}
-  <p className="detail-note">{ebay?<>Active eBay asks · fetched {fetched} · up to 100 reviewed.</>:<>Listings load when viewed.</>} Item prices and shown shipping can change. Missing listings are not counted as sales.<InfoHint label="About eBay listing data">The Browse API returns active asking prices, not completed-sale prices. Raw Signal matches likely listings and keeps daily aggregate snapshots when refreshed; result totals are estimates, shipping can vary by destination, and eBay may require sign-in to view sold listings. Marketplace data is not a valuation guarantee.</InfoHint></p>
+  <p className="detail-note">Up to 100 listings reviewed per refresh. Item prices and shown shipping can change. Missing listings are not counted as sales.<InfoHint label="About eBay listing data">The Browse API returns active asking prices, not completed-sale prices. Raw Signal matches likely listings and keeps daily aggregate snapshots when refreshed; result totals are estimates, shipping can vary by destination, and eBay may require sign-in to view sold listings. Marketplace data is not a valuation guarantee.</InfoHint></p>
  </section>;
 }
 
@@ -369,7 +419,7 @@ export default function ProductDetailPage({detail,market,serverTiming}:{detail:C
  <AddToCollectionButton productId={detail.productId} kind={detail.kind} game={detail.game} printing={printing}/>
  <FairValuePanel history={historyData} loading={!historyData&&!historyError} current={current} midPrice={variant?.midPrice??null} kind={detail.kind} peerAnchor={detail.kind==="single"?detail.peerAnchor:null}/>
  {detail.kind==="single"&&detail.riftboundPair&&<RiftboundPairPanel pair={detail.riftboundPair} setName={detail.set}/>}
- <EbayMarketPanel detail={detail}/>
+ <EbayMarketPanel key={detail.productId} detail={detail}/>
  <PriceHistorySection detail={detail} variant={variant} onVariant={setVariant} historyData={historyData} historyError={historyError} h={h} current={current} printing={printing} depth={depth} position={position}/>
  <EarlyValuePanel detail={detail} current={current}/>
  <SignalsPanel history={historyData} loading={!historyData&&!historyError} current={current} strictness={strictness}/>

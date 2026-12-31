@@ -187,11 +187,14 @@ function snapshotDerived(items: (Card | SealedProduct)[], derived: Record<number
 // set-scoped tables (chase cards, related sealed) render their change/range columns from it
 // instead of requesting every row's history on load (review §14, wave 14). One index seek on
 // (game, set_name) plus one metrics lookup per member — a few hundred rows.
-export async function readSetRowMetrics(db: D1DatabaseLike, game: string, setName: string): Promise<Map<number, RowMetrics>> {
+export async function readSetRowMetrics(db: D1DatabaseLike, game: string, setName: string, singleId?: number): Promise<Map<number, RowMetrics>> {
+  // Singles display their own metrics and related sealed products only.
+  const scope = singleId === undefined ? "p.game=? and p.set_name=?" :
+    "p.product_id in (select product_id from catalog_products where game=? and set_name=? and kind='sealed' union all select ?)";
   const rows = (await db.prepare(`select p.product_id as productId${feedColumns}
     from catalog_products p
     left join market_metrics mm on mm.rowid=(select rowid from market_metrics where product_id=p.product_id and ((variant=p.printing and condition='Near Mint' and p.kind='single') or (variant='Sealed' and condition='Unopened' and p.kind='sealed')) order by updated_at desc limit 1)
-    where p.game=? and p.set_name=?`).bind(game, setName).all<MetricColumns & { productId: number }>()).results ?? [];
+    where ${scope}`).bind(game, setName, ...(singleId === undefined ? [] : [singleId])).all<MetricColumns & { productId: number }>()).results ?? [];
   const metrics = new Map<number, RowMetrics>();
   for (const row of rows) { const value = rowMetrics(row); if (value) metrics.set(row.productId, value); }
   return metrics;
@@ -343,8 +346,8 @@ export function createD1CatalogRepository(db: D1DatabaseLike, ingestionRunId?: s
     return (await statement.all<DetailCandidateRow>()).results ?? [];
   });
   // Rows for one game+set (index seek): the detail page's set-scoped peers.
-  const setRows = async (game: string, setName: string) => {
-    const statement = db.prepare(`${productsSqlBase} where p.game=? and p.set_name=?${runClause} order by p.product_id`).bind(game, setName, ...runParams);
+  const setRows = async (game: string, setName: string, otherKind: 'single'|'sealed') => {
+    const statement = db.prepare(`${productsSqlBase} where p.game=? and p.set_name=? and p.kind=?${runClause} order by p.product_id`).bind(game, setName, otherKind, ...runParams);
     return (await statement.all<ProductRow>()).results ?? [];
   };
   const signalClause = (options: SinglesCatalogQuery | SealedCatalogQuery, params: unknown[]) => {
@@ -437,9 +440,9 @@ export function createD1CatalogRepository(db: D1DatabaseLike, ingestionRunId?: s
       // game (similar items by name, game-wide rarity/category averages); the other kind is
       // only ever read within the product's set (related sealed, chase cards, pack price,
       // unit lookup), so it comes from one index seek (review §14 F1).
-      const [ownKindRows,setKindRows,setMetrics]=await Promise.all([productRows(kind,row.game),setRows(row.game,row.setName),readSetRowMetrics(db,row.game,row.setName)]);
+      const [ownKindRows,setKindRows,setMetrics]=await Promise.all([productRows(kind,row.game),setRows(row.game,row.setName,kind==='single'?'sealed':'single'),readSetRowMetrics(db,row.game,row.setName,kind==='single'?productId:undefined)]);
       const ownProducts=ownKindRows.map(candidate=>completeCandidate(candidate,row));
-      const peerRows=kind==="single"?[...ownProducts,...setKindRows.filter(item=>item.kind==="sealed")]:[...setKindRows.filter(item=>item.kind==="single"),...ownProducts];
+      const peerRows=kind==="single"?[...ownProducts,...setKindRows]:[...setKindRows,...ownProducts];
       const cards=peerRows.map(toCard).filter((item):item is Card=>item!==null),sealed=peerRows.map(toSealed).filter((item):item is SealedProduct=>item!==null);
       const [detailRow,graded,peerAnchor]=await Promise.all([
        db.prepare(`select category_id as categoryId,group_id as groupId,set_abbreviation as setAbbreviation,published_on as publishedOn,modified_on as modifiedOn,image_count as imageCount,is_presale as isPresale,presale_note as presaleNote,metadata_json as metadataJson,price_variants_json as priceVariantsJson,source_updated_at as sourceUpdatedAt from product_details where product_id=?`).bind(productId).first<DetailRow>(),

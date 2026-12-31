@@ -379,6 +379,10 @@ test("paginates cached eBay results five-up on desktop and three-up on mobile",a
  expect(detailHref).toBeTruthy();await page.goto(`${detailHref}?e2e=ebay-layout-v2`);await expect(page.locator(".detail-page")).toBeVisible();
  await page.locator(".detail-ebay").scrollIntoViewIfNeeded();
  await expect(page.locator(".ebay-listing-card")).toHaveCount(5);
+ await page.route("**/api/ebay/listings?productId=*",route=>route.fulfill({status:429,headers:{"Retry-After":"60"},json:{status:"upstream-error"}}),{times:1});
+ await page.getByRole("button",{name:"Refresh eBay Listings"}).click();
+ await expect(page.locator(".detail-ebay")).toContainText("eBay is limiting requests");
+ await expect(page.locator(".ebay-listing-card")).toHaveCount(5);
  await expect(page.locator(".detail-ebay > .detail-ev-grid .detail-metric")).toHaveCount(4);
  await expect(page.locator(".detail-ebay > .detail-ev-grid .detail-metric",{hasText:"Free shipping"})).toHaveCount(0);
  await expect(page.locator(".detail-ebay > .detail-ev-grid .detail-metric",{hasText:"Best Offer"})).toHaveCount(0);

@@ -141,7 +141,15 @@ test('catalog/jobs tools read published rows and safe bounded diagnostics withou
  const f=fixture();try{
   f.sqlite.exec(`INSERT INTO ingestion_runs(id,source,status,started_at,completed_at,records_written,error_message) VALUES('published','tcgcsv','succeeded','${now}','${now}',2,NULL),('failed','tcgcsv','failed','${now}',NULL,0,'PRIVATE TOKEN IN RAW LOG');INSERT INTO refresh_state(key,ingestion_run_id,last_success_at) VALUES('daily-market','published','${now}');INSERT INTO catalog_products(product_id,kind,game,name,set_name,rarity,printing,source_updated_at,ingestion_run_id) VALUES(1,'single','riftbound','Card','Origins','Rare','Normal','${now}','published'),(2,'single','riftbound','Card','Origins','Rare','Normal','${now}','published'),(3,'single','riftbound','Other','Origins','Rare','Normal','${now}','failed');`);
   const quality=await adminCatalogQuality(f.db);assert.equal(quality.groups[0].total,2);assert.equal(quality.groups[0].missingPrice,2);assert.equal(quality.groups[0].missingArtwork,2);assert.equal(quality.candidates[0].count,2);
-  const jobs=await adminJobs(f.db,100);assert.equal(jobs.runs.length,2);assert.equal(jobs.runs.find(row=>row.runId==='failed').hasError,true);assert.ok(!JSON.stringify(jobs).includes('PRIVATE TOKEN'));assert.ok(jobs.migrations.every(row=>row.applied===null));
+  const jobs=await adminJobs(f.db,100);assert.equal(jobs.history.recovery,null);
+  f.sqlite.prepare("INSERT INTO refresh_state(key,cursor) VALUES('history-recovery',?)").run(JSON.stringify({failures:2,status:429,reason:'PRIVATE TOKEN',failedAt:1000,nextAt:2000}));
+  const cooling=await adminJobs(f.db,100);
+  assert.equal(cooling.history.recovery.reason,'HTTP 429');
+  assert.equal(cooling.streams[0].runId,'published');
+  assert.ok(!JSON.stringify(cooling).includes('PRIVATE TOKEN'));
+  f.sqlite.exec("UPDATE refresh_state SET cursor='bad' WHERE key='history-recovery'");
+  assert.equal((await adminJobs(f.db,100)).history.recovery,'unavailable');
+  assert.equal(jobs.runs.length,2);assert.equal(jobs.runs.find(row=>row.runId==='failed').hasError,true);assert.ok(!JSON.stringify(jobs).includes('PRIVATE TOKEN'));assert.ok(jobs.migrations.every(row=>row.applied===null));
   const user={id:'admin',email:'admin@private.test',emailVerified:true};for(const route of ['quality','jobs'])assert.equal((await handleAdminManagement(req('/api/account/admin/'+route),f.env,user)).status,200);
   assert.ok(!f.statements.some(sql=>/UPDATE catalog|DELETE FROM catalog/.test(sql)));
  }finally{f.sqlite.close()}

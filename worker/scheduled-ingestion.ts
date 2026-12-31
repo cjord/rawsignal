@@ -1,4 +1,5 @@
 import { publishedIngestion, readRefreshCursor } from "../db/repository.ts";
+import { scheduledHistory } from "./history-recovery.ts";
 import { claimTickLease, releaseTickLease } from "../db/tick-lease.ts";
 import { ingestionRunId } from "../db/run-id.ts";
 import { readSetHeatmapSnapshotStatus } from "../db/set-heatmap.ts";
@@ -85,10 +86,10 @@ async function runLeasedTick(env: StagingJobEnv, deps: ScheduledTickDeps, now: D
     historyCheckpointRunId: historyCheckpoint?.ingestionRunId ?? null,
     historyPublishedRunId: historyPublished?.runId ?? null,
   });
-  return dispatch(env, plan, deps.jobs);
+  return dispatch(env, plan, deps.jobs, deps.now);
 }
 
-async function dispatch(env: StagingJobEnv, plan: ScheduledPlan, jobs: ScheduledTickDeps["jobs"]): Promise<ScheduledTickResult> {
+async function dispatch(env: StagingJobEnv, plan: ScheduledPlan, jobs: ScheduledTickDeps["jobs"], now: () => Date): Promise<ScheduledTickResult> {
   const { action } = plan;
   const syntheticRequest = new Request(assetsBase);
   const progress = (result: { cursor: number; total: number; done: boolean }) => `${result.cursor}/${result.total}${result.done ? " done" : ""}`;
@@ -113,7 +114,10 @@ async function dispatch(env: StagingJobEnv, plan: ScheduledPlan, jobs: Scheduled
       const result = await jobs.heatmap(env);
       return { action, detail: `${result.sets} sets through ${result.sourceDate}` };
     }
-    case "history":
-      return { action, detail: progress(await jobs.history(env, syntheticRequest, HISTORY_BATCH_SIZE, plan.sourceUpdatedAt, { all: plan.all })) };
+    case "history": {
+      const result = await scheduledHistory(env.DB, now, () =>
+        jobs.history(env, syntheticRequest, HISTORY_BATCH_SIZE, plan.sourceUpdatedAt, { all: plan.all }));
+      return result ? { action, detail: progress(result) } : { action: "idle", detail: "History cooldown" };
+    }
   }
 }

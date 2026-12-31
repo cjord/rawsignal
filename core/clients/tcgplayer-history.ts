@@ -22,21 +22,43 @@ type Series = { variant: string; language: string; condition: string; totalQuant
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 const headers = { Accept: "application/json", "User-Agent": "Mozilla/5.0 (compatible; RawSignal/3.0)" };
-const cache = new Map<string, { expires: number; request: Promise<Series[]> }>();
+const cache = new Map<string, { expires: number; rows: Series[] }>();
+
+export class HistoryFailure extends Error {
+  status: number;
+  retryAt: number;
+  productId: number;
+  constructor(productId: number, reason: string, status = 0, retryAfter: string | null = null) {
+    super(reason);
+    this.productId = productId;
+    this.status = status;
+    const delay = retryAfter?.trim();
+    const at = delay && /^\d+$/.test(delay) ? Date.now() + Number(delay) * 1000 : Date.parse(delay ?? "");
+    this.retryAt = Number.isFinite(at) && at < 8.64e15 ? at : 0;
+  }
+}
 
 async function readSeries(url: string, range: string, fetcher: FetchLike, init: RequestInit) {
-  const response = await fetcher(url, init);
-  if (!response.ok) throw new Error(`History ${range} unavailable`);
+  const id = Number(url.split("/").at(-2));
+  const signal = AbortSignal.timeout(10_000);
+  let response: Response;
+  try { response = await fetcher(url, {...init, signal}); }
+  catch { throw new HistoryFailure(id, signal.aborted ? "timeout" : "network"); }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new HistoryFailure(id, `History ${range} HTTP ${response.status}`, response.status, response.headers.get("Retry-After"));
+  }
   return response;
 }
 
 async function history(productId: number, range: "quarter" | "annual", fetcher: FetchLike) {
   const key = `${productId}:${range}`, now = Date.now(), hit = cache.get(key);
-  if (fetcher === fetch && hit && hit.expires > now) return hit.request;
+  if (fetcher === fetch && hit && hit.expires > now) return hit.rows;
   const url = `https://infinite-api.tcgplayer.com/price/history/${productId}/detailed?range=${range}`;
-  const request = readSeries(url, range, fetcher, { headers })
-    .then(async response => (await response.json() as { result?: Series[] }).result ?? [])
-    .catch(async () => {
+  const response = await readSeries(url, range, fetcher, { headers });
+  const payload = await response.json().catch(async error => {
+      if (!response.headers.get("Content-Encoding")?.includes("gzip") || error instanceof SyntaxError)
+        throw new HistoryFailure(productId, "invalid response");
       // Some runtimes (workerd behind the Vite dev proxy) receive an already-decompressed
       // body behind a lingering Content-Encoding header and fail automatic gunzip. Refetch
       // with manual response encoding and decode whichever form the bytes are actually in.
@@ -45,20 +67,29 @@ async function history(productId: number, range: "quarter" | "annual", fetcher: 
       const text = raw[0] === 0x1f && raw[1] === 0x8b
         ? await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"))).text()
         : new TextDecoder().decode(raw);
-      return (JSON.parse(text) as { result?: Series[] }).result ?? [];
+      return JSON.parse(text);
     });
+  const rows = (payload as { result?: Series[] } | null)?.result;
+  if (!Array.isArray(rows) || rows.some(row => !row || !Array.isArray(row.buckets) || typeof row.variant !== "string"))
+    throw new HistoryFailure(productId, "invalid series");
   if (fetcher === fetch) {
-    cache.set(key, { expires: now + 15 * 60_000, request });
+    cache.set(key, { expires: now + 15 * 60_000, rows });
     if (cache.size > 500) cache.delete(cache.keys().next().value!);
   }
-  try { return await request; }
-  catch (error) { if (fetcher === fetch) cache.delete(key); throw error; }
+  return rows;
+}
+
+export async function probeHistory(productId: number) {
+  await history(productId, "quarter", (url, init) => fetch(url, init));
 }
 
 export async function fetchTcgplayerHistory(productId: number, printing: string, sealed: boolean, fetcher: FetchLike = fetch): Promise<PriceHistory> {
   if (supplementalSingle(productId)) return { points: [], coverage: "none", ...deriveHistoryMetrics([]) };
   const quarterly = await history(productId, "quarter", fetcher);
-  const annual = await history(productId, "annual", fetcher).catch(() => [] as Series[]);
+  const annual = await history(productId, "annual", fetcher).catch(error => {
+    if (error instanceof HistoryFailure && [401,403,429].includes(error.status)) throw error;
+    return [] as Series[];
+  });
   const english = quarterly.filter(row => row.language === "English");
   const candidates = sealed ? english : english.filter(row => row.condition === "Near Mint");
   const exact = candidates.find(row => row.variant.toLowerCase() === printing.toLowerCase());

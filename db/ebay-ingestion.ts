@@ -178,12 +178,29 @@ export type EbayListingResolution =
   | { status: "not-found" | "quota" | "busy"; snapshot: null }
   | { status: "upstream-error"; snapshot: null; upstreamStatus: number };
 
+// Only cache a confirmed rejection. Reservations remain atomic in D1. The
+// ledger increases monotonically within a UTC day. Different limits, databases
+// and dates must never inherit an exhausted budget.
+const exhausted = new WeakMap<D1DatabaseLike,string>();
+function budgetKey(now:Date, options:{dailyLimit?:number;onDemandBudget?:number}) {
+  return [now.toISOString().slice(0,10), options.dailyLimit ?? EBAY_DAILY_CALL_LIMIT,
+    options.onDemandBudget ?? EBAY_ON_DEMAND_BUDGET].join(":");
+}
+
+export function knownEbayReset(db:D1DatabaseLike,now=new Date()):number|null {
+  if (exhausted.get(db)!==budgetKey(now,{})) return null;
+  const midnight=new Date(now);
+  return midnight.setUTCHours(24,0,0,0);
+}
+
 export async function resolveEbayListing(db: D1DatabaseLike, productId: number, deps: EbayListingsDeps, options: { now?: Date; dailyLimit?: number; onDemandBudget?: number; leaseMs?: number; leaseId?: () => string } = {}): Promise<EbayListingResolution> {
   const now = options.now ?? new Date();
   const cached = await readEbayListing(db, productId);
   if (ebayListingIsFresh(cached, now)) return { status: "fresh", snapshot: cached! };
   const target = await readEbayListingTarget(db, productId);
   if (!target) return { status: "not-found", snapshot: null };
+  const budget = budgetKey(now,options);
+  if (exhausted.get(db) === budget) return { status: "quota", snapshot: null };
   const holder = (options.leaseId ?? (() => crypto.randomUUID()))();
   if (!await claimEbayFetchLease(db, productId, holder, now, options.leaseMs ?? EBAY_FETCH_LEASE_MS)) return { status: "busy", snapshot: null };
   try {
@@ -192,7 +209,10 @@ export async function resolveEbayListing(db: D1DatabaseLike, productId: number, 
     const latest = await readEbayListing(db, productId);
     if (ebayListingIsFresh(latest, now)) return { status: "fresh", snapshot: latest! };
     const reserved = await reserveEbayOnDemandCall(db, now, { dailyLimit: options.dailyLimit, onDemandBudget: options.onDemandBudget });
-    if (!reserved) return { status: "quota", snapshot: null };
+    if (!reserved) {
+      exhausted.set(db,budget);
+      return { status: "quota", snapshot: null };
+    }
     const result: EbayFetchResult = await deps.fetchListings(target);
     if (result.status < 200 || result.status >= 300 || !result.summary) return { status: "upstream-error", snapshot: null, upstreamStatus: result.status };
     const fetchedAt = now.toISOString();

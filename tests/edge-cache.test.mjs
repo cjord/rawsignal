@@ -9,6 +9,14 @@ const ctx = () => { const pending = []; return { waitUntil: p => pending.push(p)
 const fakeCache = () => { const store = new Map(); return { store, async match(request) { return store.get(request.url); }, async put(request, response) { store.set(request.url, response); } }; };
 const json = (body, cacheControl) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json", ...(cacheControl ? { "Cache-Control": cacheControl } : {}) } });
 
+test("private eBay reads bypass shared storage",async()=>{
+ const request=new Request("https://rawsignal.cards/api/ebay/listings?productId=1");
+ let lookups=0;
+ const result=await withEdgeCache(request,ctx(),async()=>json({snapshot:null},"private, no-store"),{async match(){lookups++},async put(){assert.fail("unexpected cache write")}});
+ assert.equal(lookups,0);
+ assert.equal(result.status,200);
+});
+
 test('daily game caches use deploy identity without an extra database signature read; other route keys stay stable',()=>{
  for(const game of ['auction','showdown']){
   const request=new Request(`https://rawsignal.cards/api/${game}/daily?date=2026-10-16`);
